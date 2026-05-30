@@ -59,10 +59,13 @@ export function computePrepaidInterest(mortgage: Mortgage): number {
 
 export function getYearScheduleTotals(
   mortgage: Mortgage,
-  year: number
+  year: number,
+  upToMonth?: number  // 1–12, inclusive; limits to partial-year totals
 ): { interest: number; principal: number; endingBalance: number } {
   const schedule = generateAmortizationSchedule(mortgage)
-  const yearEntries = schedule.filter((e) => e.year === year)
+  const yearEntries = schedule.filter(
+    (e) => e.year === year && (upToMonth === undefined || e.month <= upToMonth)
+  )
 
   let interest = yearEntries.reduce((s, e) => s + e.interest, 0)
   const principal = yearEntries.reduce((s, e) => s + e.principal, 0)

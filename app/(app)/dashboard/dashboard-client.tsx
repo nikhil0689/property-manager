@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Badge } from '@/components/ui/badge'
 import { QuickAddDialog, type QuickAddConfig } from '@/components/quick-add-dialog'
 import { computeCurrentEquity } from '@/lib/equity'
+import { getYearScheduleTotals } from '@/lib/amortization'
 import { formatUSD, MONTHS, currentYear } from '@/lib/format'
 import { KEY_CATEGORIES, type Transaction, type YearStatus, type YearlyMortgageSummary } from '@/lib/types'
 import type { Property, Mortgage } from '@/lib/types'
@@ -23,6 +24,13 @@ interface Props {
   year: number
   years: number[]
   latestSummary: YearlyMortgageSummary | null
+  yearlySummaries: YearlyMortgageSummary[]
+}
+
+interface CustomValue {
+  value: number
+  source: string
+  date: string
 }
 
 function isMonthLockedForIncome(year: number, month: number, purchaseDate: string): boolean {
@@ -35,17 +43,24 @@ function isMonthLockedForIncome(year: number, month: number, purchaseDate: strin
   return false
 }
 
-export function DashboardClient({ properties, property, mortgage, transactions, yearStatuses, year, years, latestSummary }: Props) {
+export function DashboardClient({ properties, property, mortgage, transactions, yearStatuses, year, years, latestSummary, yearlySummaries }: Props) {
   const router = useRouter()
   const equity = mortgage ? computeCurrentEquity(property, mortgage, latestSummary) : null
 
   const [quickAddOpen, setQuickAddOpen]     = useState(false)
   const [quickAddConfig, setQuickAddConfig] = useState<QuickAddConfig>({})
+  const [customValue, setCustomValue]       = useState<CustomValue | null>(null)
+  const [valueModalOpen, setValueModalOpen] = useState(false)
+  const [valueInput, setValueInput]         = useState('')
+  const [valueSource, setValueSource]       = useState('Zillow')
+  const [valueDate, setValueDate]           = useState(() => new Date().toISOString().slice(0, 7))
 
   function openQuickAdd(config: QuickAddConfig = {}) {
     setQuickAddConfig(config)
     setQuickAddOpen(true)
   }
+
+  // ── Cash flow calculations ──────────────────────────────────────────────────
 
   const totalIncome     = transactions.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0)
   const rentalIncome    = transactions.filter((t) => t.category === 'rental_income').reduce((s, t) => s + t.amount, 0)
@@ -54,8 +69,41 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
   const mortgagePI      = transactions.filter((t) => t.category === 'mortgage_pi').reduce((s, t) => s + t.amount, 0)
   const extraPrincipal  = transactions.filter((t) => t.category === 'extra_principal').reduce((s, t) => s + t.amount, 0)
   const capitalImprov   = transactions.filter((t) => t.category === 'capital_improvement').reduce((s, t) => s + t.amount, 0)
-  const operatingCF     = totalIncome - (totalExpenses - mortgagePI - extraPrincipal - capitalImprov)
-  const netCF           = totalIncome - totalExpenses
+
+  // Operating expenses = all expenses excl. mortgage P&I, extra principal, capital improvement
+  const operatingExpenses = totalExpenses - mortgagePI - extraPrincipal - capitalImprov
+
+  // Interest for selected year: prefer 1098 verified, fall back to amortization schedule
+  const yearSummary = yearlySummaries.find((s) => s.year === year) ?? null
+  let interestPaid = 0
+  let interestSource: 'verified' | 'estimated' = 'estimated'
+  if (yearSummary?.interest_paid) {
+    interestPaid = yearSummary.interest_paid
+    interestSource = 'verified'
+  } else if (mortgage) {
+    const now = new Date()
+    const upToMonth = year === now.getFullYear() ? now.getMonth() + 1 : undefined
+    interestPaid = getYearScheduleTotals(mortgage, year, upToMonth).interest
+    interestSource = 'estimated'
+  }
+
+  // Operating CF = income − operating expenses − interest (excl. principal only)
+  const operatingCF = totalIncome - operatingExpenses - interestPaid
+  // Net CF = income − all expenses (unchanged)
+  const netCF = totalIncome - totalExpenses
+
+  // ── Property value & equity ─────────────────────────────────────────────────
+
+  const effectivePropertyValue = customValue?.value ?? equity?.currentPropertyValue ?? property.purchase_price
+  const appreciation = customValue ? (customValue.value - property.purchase_price) : null
+  const effectiveEquityTotal = equity ? (effectivePropertyValue - equity.currentLoanBalance) : null
+
+  // ── Data quality ────────────────────────────────────────────────────────────
+
+  const emptyYears = Object.entries(yearStatuses)
+    .filter(([, s]) => s === 'empty')
+    .map(([y]) => parseInt(y))
+    .sort((a, b) => a - b)
 
   const incomeMonths = new Set(
     transactions
@@ -80,10 +128,37 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
     ? `Verified · ${equity.verifiedYear} 1098`
     : 'Estimated · based on schedule'
 
+  // Metric card subs
+  const operatingCFSub = interestSource === 'verified'
+    ? `Interest from ${year} 1098`
+    : 'Interest estimated from schedule'
+
+  const netCFSub = emptyYears.length > 0
+    ? `⚠ No data for ${emptyYears.join(', ')}`
+    : 'From your transaction records'
+
+  const equitySub = customValue
+    ? `${customValue.source} est. · ${customValue.date}`
+    : 'Add current value for full accuracy'
+
+  // Value modal handlers
+  function handleValueSave() {
+    const v = parseFloat(valueInput.replace(/[^0-9.]/g, ''))
+    if (!v || v <= 0) return
+    setCustomValue({ value: v, source: valueSource, date: valueDate })
+    setValueModalOpen(false)
+    setValueInput('')
+  }
+
+  function handleValueClear() {
+    setCustomValue(null)
+    setValueModalOpen(false)
+  }
+
   return (
     <div className="px-4 pt-4 pb-6 md:px-6 md:pt-6 lg:px-10 lg:pt-8 space-y-5 lg:space-y-6 max-w-[1200px]">
 
-      {/* Property selector — only shown when multiple properties (desktop sidebar handles it otherwise) */}
+      {/* Property selector */}
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1 hidden lg:block">
           <Select
@@ -109,7 +184,6 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
             <p className="text-sm text-[var(--text-secondary)] pl-1">{property.address}</p>
           )}
         </div>
-        {/* Address on mobile/tablet */}
         {property.address && (
           <p className="text-sm text-[var(--text-secondary)] lg:hidden">{property.address}</p>
         )}
@@ -130,7 +204,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
         </div>
       </div>
 
-      {/* Year selector tabs — horizontally scrollable on mobile */}
+      {/* Year selector tabs */}
       <div className="space-y-2">
         <div className="overflow-x-auto scrollbar-hide">
           <div className="bg-[var(--bg-elevated)] rounded-[10px] p-1 inline-flex gap-0.5 min-w-max">
@@ -175,7 +249,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
         </div>
       </div>
 
-      {/* Current-year informational banner */}
+      {/* Current-year banner */}
       {year === currentYear() && (
         <div className="rounded-lg border border-[var(--neutral)]/25 bg-[var(--bg-elevated)] px-4 py-3">
           <p className="text-sm text-[var(--neutral)] leading-relaxed">
@@ -185,14 +259,15 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
         </div>
       )}
 
-      {/* ── Metric cards ──────────────────────────────────────────────── */}
+      {/* ── Metric cards ──────────────────────────────────────────────────────── */}
       {equity ? (
         <>
-          {/* Mobile: equity card full-width, then loan+principal side by side, then CF cards */}
+          {/* Mobile */}
           <div className="grid grid-cols-1 gap-3 md:hidden">
             <MetricCard
               title="Current Equity"
-              value={formatUSD(equity.total)}
+              value={formatUSD(effectiveEquityTotal ?? equity.total)}
+              sub={equitySub}
               featured
               compact
             />
@@ -210,7 +285,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
               <MetricCard
                 title="Operating CF"
                 value={formatUSD(operatingCF)}
-                sub="excl. P&I"
+                sub={operatingCFSub}
                 valueColor={operatingCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
                 compact
               />
@@ -218,15 +293,15 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
             <MetricCard
               title="Net Cash Flow"
               value={formatUSD(netCF)}
-              sub="incl. mortgage P&I"
+              sub={netCFSub}
               valueColor={netCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
               compact
             />
           </div>
 
-          {/* Tablet (md): 2-col grid */}
+          {/* Tablet */}
           <div className="hidden md:grid lg:hidden grid-cols-2 gap-4">
-            <MetricCard title="Current Equity" value={formatUSD(equity.total)} featured />
+            <MetricCard title="Current Equity" value={formatUSD(effectiveEquityTotal ?? equity.total)} sub={equitySub} featured />
             <MetricCard title="Loan Balance" value={formatUSD(equity.currentLoanBalance)} sub={loanBalanceSub} />
             <MetricCard title="Principal Paid" value={formatUSD(equity.principalPaid)} />
             <MetricCard
@@ -238,20 +313,20 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
             <MetricCard
               title="Operating CF"
               value={formatUSD(operatingCF)}
-              sub="excl. mortgage P&I"
+              sub={operatingCFSub}
               valueColor={operatingCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
             />
             <MetricCard
               title="Net Cash Flow"
               value={formatUSD(netCF)}
-              sub="incl. mortgage P&I"
+              sub={netCFSub}
               valueColor={netCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
             />
           </div>
 
-          {/* Desktop (lg): 3-col grid */}
+          {/* Desktop */}
           <div className="hidden lg:grid grid-cols-3 gap-4">
-            <MetricCard title="Current Equity" value={formatUSD(equity.total)} featured />
+            <MetricCard title="Current Equity" value={formatUSD(effectiveEquityTotal ?? equity.total)} sub={equitySub} featured />
             <MetricCard title="Loan Balance" value={formatUSD(equity.currentLoanBalance)} sub={loanBalanceSub} />
             <MetricCard title="Principal Paid" value={formatUSD(equity.principalPaid)} />
             <MetricCard
@@ -263,19 +338,18 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
             <MetricCard
               title="Operating CF"
               value={formatUSD(operatingCF)}
-              sub="excl. mortgage P&I"
+              sub={operatingCFSub}
               valueColor={operatingCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
             />
             <MetricCard
               title="Net Cash Flow"
               value={formatUSD(netCF)}
-              sub="incl. mortgage P&I"
+              sub={netCFSub}
               valueColor={netCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
             />
           </div>
         </>
       ) : (
-        /* No mortgage: simple 3-col grid */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 lg:gap-4">
           <MetricCard
             title={escrowRefundYTD > 0 ? `Total Income ${year}` : `Rental Income ${year}`}
@@ -286,13 +360,13 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
           <MetricCard
             title="Operating CF"
             value={formatUSD(operatingCF)}
-            sub="excl. mortgage P&I"
+            sub={operatingCFSub}
             valueColor={operatingCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
           />
           <MetricCard
             title="Net Cash Flow"
             value={formatUSD(netCF)}
-            sub="incl. mortgage P&I"
+            sub={netCFSub}
             valueColor={netCF >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'}
           />
         </div>
@@ -326,7 +400,6 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
           <CardTitle className="text-sm md:text-base text-[var(--text-primary)]">Monthly Income — {year}</CardTitle>
         </CardHeader>
         <CardContent>
-          {/* Mobile: 4 cols × 3 rows | Tablet: 6 cols × 2 rows | Desktop: 12 cols */}
           <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-12 gap-1.5">
             {MONTHS.map((m, i) => {
               const monthNum  = i + 1
@@ -366,18 +439,45 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
           </CardHeader>
           <CardContent>
             <div className="space-y-0">
-              <Row label="Property value"  value={formatUSD(equity.currentPropertyValue)} />
-              <Row label="Loan balance"    value={formatUSD(equity.currentLoanBalance)} sub={loanBalanceSub} />
+              {/* Property value row with update link */}
+              <div className="flex justify-between items-baseline py-[10px] border-b border-[var(--border-subtle)]">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-sm text-[var(--text-secondary)]">Property value</span>
+                  {customValue
+                    ? <span className="text-xs text-[var(--text-muted)]">{customValue.source} · {customValue.date}</span>
+                    : <span className="text-xs text-[var(--text-muted)]">purchase price</span>
+                  }
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-sm font-medium text-[var(--text-primary)]">{formatUSD(effectivePropertyValue)}</span>
+                  <button
+                    onClick={() => setValueModalOpen(true)}
+                    className="text-xs text-[var(--accent)] hover:opacity-80 transition-opacity shrink-0"
+                  >
+                    Update →
+                  </button>
+                </div>
+              </div>
+              <Row label="Loan balance" value={formatUSD(equity.currentLoanBalance)} sub={loanBalanceSub} />
               <div className="border-t border-[var(--border-subtle)]" />
-              <Row label="Down payment"    value={formatUSD(equity.downPayment)} />
-              <Row label="Principal paid"  value={formatUSD(equity.principalPaid)} />
-              <Row label="Appreciation"    value="—" muted />
+              <Row label="Down payment"   value={formatUSD(equity.downPayment)} />
+              <Row label="Principal paid" value={formatUSD(equity.principalPaid)} />
+              <Row
+                label="Appreciation"
+                value={appreciation !== null ? `+${formatUSD(appreciation)}` : '—'}
+                muted={appreciation === null}
+              />
               <div className="border-t border-[var(--border)]" />
-              <Row label="Total equity"    value={formatUSD(equity.total)} bold />
+              <Row label="Total equity" value={formatUSD(effectiveEquityTotal ?? equity.total)} bold />
             </div>
-            <p className="text-xs text-[var(--text-muted)] mt-4">
-              Property value is set to purchase price. More details coming in a future update.
-            </p>
+            {!customValue && (
+              <p className="text-xs text-[var(--text-muted)] mt-4">
+                Property value is set to purchase price.{' '}
+                <button onClick={() => setValueModalOpen(true)} className="text-[var(--accent)] hover:opacity-80 transition-opacity">
+                  Add current estimate →
+                </button>
+              </p>
+            )}
           </CardContent>
         </Card>
       )}
@@ -393,15 +493,12 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
       </div>
 
       {/* Floating add button */}
-      {/* Desktop/tablet: bottom-right fixed | Mobile: centered above bottom nav */}
       <button
         onClick={() => openQuickAdd()}
         className={cn(
           'fixed z-50 flex items-center justify-center rounded-full transition-all duration-150',
           'hover:scale-105 active:scale-[0.97]',
-          // Mobile: centered, 48px, above bottom nav
           'bottom-[72px] left-1/2 -translate-x-1/2 h-12 w-12',
-          // Desktop/tablet: bottom-right, 52px
           'md:bottom-7 md:right-7 md:left-auto md:translate-x-0 md:h-[52px] md:w-[52px]'
         )}
         style={{
@@ -421,6 +518,92 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
         onClose={() => setQuickAddOpen(false)}
         onSuccess={() => router.refresh()}
       />
+
+      {/* Property value modal */}
+      {valueModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.6)' }}
+          onClick={(e) => { if (e.target === e.currentTarget) setValueModalOpen(false) }}
+        >
+          <div className="bg-[var(--bg-surface)] border border-[var(--border)] rounded-2xl p-6 w-full max-w-sm shadow-2xl">
+            <p className="text-[15px] font-semibold text-[var(--text-primary)] mb-1">Update property value</p>
+            <p className="text-[12px] text-[var(--text-muted)] mb-5">Enter your current estimated value from Zillow, Redfin, or an appraisal.</p>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">Estimated value</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-[13px]">$</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={valueInput}
+                    onChange={(e) => setValueInput(e.target.value)}
+                    placeholder="429,000"
+                    autoFocus
+                    className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg pl-7 pr-3 py-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] focus:shadow-[0_0_0_3px_rgba(232,168,48,0.15)] transition-all"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">Source</label>
+                <div className="flex gap-2 flex-wrap">
+                  {['Zillow', 'Redfin', 'Appraisal', 'Other'].map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => setValueSource(s)}
+                      className={cn(
+                        'px-3 py-1.5 rounded-full text-[12px] font-medium border transition-all duration-150',
+                        valueSource === s
+                          ? 'bg-[var(--accent)] text-[#0F0E0D] border-transparent'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border)]'
+                      )}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">Date of estimate</label>
+                <input
+                  type="month"
+                  value={valueDate}
+                  onChange={(e) => setValueDate(e.target.value)}
+                  className="bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-2.5 text-[13px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-all w-full"
+                />
+              </div>
+            </div>
+
+            <div className="flex gap-2 mt-6">
+              <button
+                onClick={handleValueSave}
+                disabled={!valueInput}
+                className="flex-1 bg-[var(--accent)] text-[#0F0E0D] font-semibold text-[13px] rounded-lg px-4 py-2.5 hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+              >
+                Update equity
+              </button>
+              <button
+                onClick={() => setValueModalOpen(false)}
+                className="px-4 py-2.5 rounded-lg border border-[var(--border)] text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition-all"
+              >
+                Cancel
+              </button>
+            </div>
+            {customValue && (
+              <button
+                onClick={handleValueClear}
+                className="w-full mt-2 text-[12px] text-[var(--text-muted)] hover:text-[var(--negative)] transition-colors text-center"
+              >
+                Clear — revert to purchase price
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

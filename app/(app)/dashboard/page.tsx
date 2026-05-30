@@ -55,11 +55,11 @@ export default async function DashboardPage({
       .from('yearly_mortgage_summaries')
       .select('*')
       .eq('property_id', property.id)
-      .order('year', { ascending: false })
-      .limit(1),
+      .order('year', { ascending: false }),
   ])
 
-  const latestSummary = (summaryResult.data?.[0] ?? null) as YearlyMortgageSummary | null
+  const yearlySummaries = (summaryResult.data ?? []) as YearlyMortgageSummary[]
+  const latestSummary = (yearlySummaries[0] ?? null) as YearlyMortgageSummary | null
 
   const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
   const years: number[] = []
@@ -81,6 +81,7 @@ export default async function DashboardPage({
       year={year}
       years={years}
       latestSummary={latestSummary}
+      yearlySummaries={yearlySummaries}
     />
   )
 }
