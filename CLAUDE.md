@@ -90,13 +90,16 @@ iterations.
 | created_at      | timestamp |                                |
 
 Category enum:
-  Income:   rental_income
+  Income:   rental_income, escrow_refund
   Expense:  mortgage_pi, extra_principal,
             water, sewer, home_warranty,
             repairs, capital_improvement,
             cleaning, home_insurance,
             flood_insurance, pest_control,
             property_tax, pmi, other
+
+  escrow_refund: lender refund when escrow account closes
+    or is over-funded — treated as income
 
   capital_improvement: value-adding work (roof, HVAC, etc.)
     - included in net CF and total cash out
@@ -118,10 +121,41 @@ Category enum:
 | escrow_taxes           | numeric   | property taxes disbursed   |
 | escrow_closing_balance | numeric   | informational only         |
 | interest_on_escrow     | numeric   | informational only         |
+| escrow_refund          | numeric   | nullable, escrow refund    |
 | source                 | text      | always '1098'              |
 | entered_at             | timestamp |                            |
 
-These are the ONLY four tables. Do not create any others.
+### sale_scenarios
+| column                  | type    | notes                                   |
+|-------------------------|---------|-----------------------------------------|
+| id                      | uuid    | primary key                             |
+| property_id             | uuid    | FK → properties                         |
+| name                    | text    | user label e.g. "List at $500k"         |
+| sale_price              | numeric |                                         |
+| listing_agent_pct       | numeric | default 3.0                             |
+| buyers_agent_pct        | numeric | default 3.0                             |
+| seller_pays_buyers      | boolean | default true                            |
+| transfer_tax_pct        | numeric | default 0.11                            |
+| title_escrow_fee        | numeric | default 2500                            |
+| home_warranty           | numeric | offer to buyer, default 0               |
+| buyer_credit            | numeric | concession, default 0                   |
+| repair_credit           | numeric | concession, default 0                   |
+| staging_cleaning        | numeric | prep cost, default 0                    |
+| presale_repairs         | numeric | prep cost, default 0                    |
+| other_prep              | numeric | prep cost, default 0                    |
+| include_tax             | boolean | whether tax tab is enabled              |
+| use_custom_rates        | boolean | custom vs estimated CG rates            |
+| cg_rate                 | numeric | capital gains rate %, default 15        |
+| recapture_rate          | numeric | depreciation recapture rate, default 25 |
+| state_tax_rate          | numeric | state rate %, default 9.3 (CA)         |
+| include_state_tax       | boolean | default false                           |
+| depreciation_entry_mode | text    | 'total' or 'per_year'                   |
+| depreciation_total      | numeric | total depr if mode=total                |
+| depreciation_per_year   | jsonb   | {year: amount} if mode=per_year         |
+| projection_prices       | jsonb   | {year: price} for future price table    |
+| created_at              | timestamp |                                       |
+
+These are the ONLY five tables. Do not create any others.
 
 ---
 
@@ -208,6 +242,12 @@ Pure function, no side effects, not stored in database:
 
 Always use start_date as first schedule entry.
 Memoize per mortgage record — called frequently.
+
+getYearScheduleTotals(mortgage, year, upToMonth?)
+  Returns { interest, principal, endingBalance } for year.
+  Optional upToMonth (1–12) caps results to a partial year.
+  Used by dashboard to get YTD interest for the current
+  year without including future schedule months.
 
 ---
 
@@ -391,8 +431,9 @@ Default: current year tab.
 Metric cards (6):
   1. Current equity
      = current_property_value − current_loan_balance
-     current_property_value = purchase_price (Phase 2,
-     no valuation entry yet)
+     current_property_value: purchase_price by default;
+     user can override with a current estimate via the
+     "Update →" modal in the equity breakdown card
      current_loan_balance from priority order above
 
   2. Loan balance
@@ -403,27 +444,41 @@ Metric cards (6):
      = original_balance − current_loan_balance
 
   4. Rental income YTD (selected year)
+     If escrow_refund income exists for the year, label
+     becomes "Total Income [year]" and the sub-line
+     shows rent + escrow refund breakdown.
 
   5. Operating cash flow YTD
-     = income − expenses (excl. mortgage_pi and
-     extra_principal)
-     Label clearly: "Excl. mortgage P+I"
+     = total_income
+       − all expense transactions excl. mortgage_pi,
+         extra_principal, and capital_improvement
+       − interest from schedule (YTD months only for
+         current partial year; full year for past years)
+     For the current year, interest is capped to the
+     current month so it matches the months covered by
+     auto-generated mortgage_pi transactions.
 
   6. Net cash flow YTD
-     = income − all expenses incl. mortgage_pi
-     Label clearly: "Incl. mortgage P+I"
+     = total_income − all expense transactions
+       (mortgage_pi IS included)
 
 Equity breakdown card:
-  Property value:   $XXX,XXX
+  Property value:   $XXX,XXX   [Update → link]
   Loan balance:     $XXX,XXX
   ─────────────────────────
   Down payment:     $XX,XXX
   Principal paid:   $XX,XXX
-  Appreciation:     —
+  Appreciation:     — (or +$X if user entered value)
   ─────────────────────────
   Total equity:     $XX,XXX
   Data source shown next to each figure (estimated /
   verified + year)
+
+  "Update →" link opens a modal to enter a current
+  property value estimate (Zillow / Redfin / Appraisal /
+  Other) with a month picker. Stored in client state only
+  (not persisted to database). Updates equity card and
+  appreciation row live.
 
 Income vs expense bar (selected year):
   Income:   ████  $XX,XXX
@@ -524,6 +579,95 @@ Danger zone:
   Delete property (with confirmation dialog).
   Deletes property and all associated records.
 
+### /sell/[property_id]
+Sell Now calculator — full net proceeds + tax analysis.
+Accessible via "Sell Now" button in dashboard top bar.
+
+#### Inputs — Selling costs
+  Sale price (required, number field with live calc)
+  Listing agent %     (default 3.0%)
+  Buyer's agent %     (default 3.0%)
+  Seller pays buyer's commission toggle (default on)
+  Transfer tax %      (default 0.11%)
+  Title & escrow fee  (default $2,500 flat)
+  Home warranty offer (default $0)
+
+#### Inputs — Concessions
+  Buyer credit
+  Repair credit
+
+#### Inputs — Prep & staging
+  Cleaning, Staging, Pre-sale repairs, Photography,
+  Landscaping, Other prep
+
+#### Results panel (live, updates on every keystroke)
+  Selling costs subtotal
+  Concessions subtotal
+  Prep subtotal
+  ──────────────────
+  Total costs
+  Net sale proceeds  = sale_price − total_costs
+  Loan payoff        = current loan balance
+  ──────────────────
+  Gross proceeds     = net_sale_proceeds − loan_payoff
+  Total invested     = down_payment + closing_costs
+                       + capital_improvements (from txns)
+  Net profit         = gross_proceeds − total_invested
+  Total return %
+  Annualized return %
+
+  Break-even prices (three tiers):
+    Just cover the loan
+    Recover total investment
+    Recover investment + $50k
+
+#### Tax tab (optional, toggled on/off)
+Two sub-tabs: Estimate (auto rates) vs Custom (manual).
+
+  Estimate mode:
+    Filing status: Married / Single selector
+    Estimated taxable income: used to determine 0% CG room
+    CA state tax checkbox (9.3% flat on full gain)
+
+  Custom mode:
+    Capital gains rate %
+    Depreciation recapture rate %
+    State tax rate % with enable toggle
+
+  Depreciation section:
+    Toggle: "Total" or "Per Year" entry
+    Per-year mode: editable grid of annual depr amounts
+    Total mode: single number field
+    Auto-populated from IRS straight-line formula:
+      (purchase_price × 0.80) / 27.5 per year
+      Partial first and last years pro-rated by month
+
+  Tax results:
+    Adjusted cost basis
+    Taxable gain
+    Depreciation recapture tax
+    Capital gains tax (with 0% / 15% bracket breakdown)
+    State tax (if enabled)
+    Total tax
+    Net cash after tax
+
+  After-tax break-even shown alongside pre-tax break-even.
+
+#### Future projection table
+  User can enter custom prices for future years
+  (e.g. sell in 2027 for $520k, 2028 for $540k…)
+  Each row computes: sale year, price, loan balance at
+  year-end, net before tax, accumulated depreciation,
+  tax (federal + state), net after tax, gain on investment.
+  Rows are saved to sale_scenarios.projection_prices (jsonb).
+
+#### Saved scenarios
+  User can save a named scenario (name + all form state).
+  Saved to sale_scenarios table.
+  Scenario list shown below calculator.
+  Click scenario → restores full form state.
+  Delete button on each scenario.
+
 ---
 
 ## Quick add — floating + button
@@ -564,10 +708,32 @@ Neutral = default text color
 - Desktop-first, mobile responsive
 - Clean minimal aesthetic — no decorative elements
 
+### Cash flow formulas
+
+  operating_expenses =
+    all expense transactions
+    WHERE category NOT IN
+    ('mortgage_pi', 'extra_principal', 'capital_improvement')
+
+  interest_ytd =
+    IF 1098 exists for year → use interest_paid from summary
+    ELSE → getYearScheduleTotals(mortgage, year, upToMonth)
+    where upToMonth = current month for current partial year,
+    undefined (full year) for past completed years.
+    This ensures interest matches the months covered by
+    auto-generated mortgage_pi transactions.
+
+  operating_cf = total_income − operating_expenses − interest_ytd
+  net_cf       = total_income − all_expense_transactions
+
+  Invariant: operating_cf > net_cf always.
+  (Net CF includes full P+I; operating CF replaces P+I
+  with interest-only from the schedule.)
+
 ### No features beyond this prompt
 Do not build anything not explicitly described above.
-No reports page, no property valuations, no charts,
-no export. Those come in future phases.
+No reports page, no charts, no export. Those come in
+future phases.
 
 ## UI Design System
 
