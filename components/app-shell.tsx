@@ -1,0 +1,287 @@
+'use client'
+
+import { useState, Suspense } from 'react'
+import Link from 'next/link'
+import { usePathname, useSearchParams, useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase/client'
+import {
+  IconLayoutDashboard, IconArrowsExchange, IconSettings,
+  IconLogout, IconMenu2, IconX, IconBuildingEstate, IconChevronDown,
+} from '@tabler/icons-react'
+import { cn } from '@/lib/utils'
+import type { Property } from '@/lib/types'
+
+const NAV_ITEMS = [
+  { href: '/dashboard',    label: 'Dashboard',    icon: IconLayoutDashboard },
+  { href: '/transactions', label: 'Transactions', icon: IconArrowsExchange },
+  { href: '/settings',     label: 'Settings',     icon: IconSettings },
+]
+
+interface ShellProps {
+  properties: Property[]
+  children: React.ReactNode
+}
+
+interface SidebarProps {
+  properties: Property[]
+  currentProperty: Property | undefined
+  pathname: string
+  propertyLink: (href: string) => string
+  onNavigateToProperty: (id: string) => void
+  onSignOut: () => void
+  onClose?: () => void
+}
+
+// ── Sidebar content — defined outside to avoid "component in render" lint error
+function SidebarContent({
+  properties, currentProperty, pathname, propertyLink,
+  onNavigateToProperty, onSignOut, onClose,
+}: SidebarProps) {
+  return (
+    <div className="flex flex-col h-full">
+      {/* App header */}
+      <div className="flex items-center justify-between px-4 py-5 border-b border-[var(--border)] shrink-0">
+        <div className="flex items-center gap-2.5">
+          <div className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+            <IconBuildingEstate size={15} style={{ color: 'var(--accent)' }} />
+          </div>
+          <span className="text-[15px] font-semibold text-[var(--text-primary)]">Property Tracker</span>
+        </div>
+        {onClose && (
+          <button
+            onClick={onClose}
+            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 shrink-0"
+          >
+            <IconX size={18} />
+          </button>
+        )}
+      </div>
+
+      {/* Property selector */}
+      {properties.length > 0 && (
+        <div className="px-3 py-3 border-b border-[var(--border)] shrink-0">
+          <div className="relative">
+            <select
+              value={currentProperty?.id ?? ''}
+              onChange={(e) => onNavigateToProperty(e.target.value)}
+              className="w-full appearance-none bg-[var(--bg-elevated)] border border-[var(--border)] rounded-lg px-3 py-[9px] pr-8 text-[13px] text-[var(--text-primary)] cursor-pointer focus:outline-none focus:border-[var(--accent)] transition-colors"
+            >
+              {properties.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+              <option value="__add__">+ Add property</option>
+            </select>
+            <IconChevronDown
+              size={13}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Nav items */}
+      <nav className="flex-1 px-2 pt-2 space-y-0.5 overflow-y-auto">
+        {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+          const active = pathname.startsWith(href)
+          return (
+            <Link
+              key={href}
+              href={propertyLink(href)}
+              onClick={() => onClose?.()}
+              className={cn(
+                'flex items-center gap-[10px] px-3 py-[9px] rounded-lg text-[14px] transition-all duration-150',
+                active
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium border border-[var(--accent-border)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+              )}
+            >
+              <Icon size={18} className="shrink-0" />
+              {label}
+            </Link>
+          )
+        })}
+      </nav>
+
+      {/* Sign out */}
+      <div className="px-2 py-3 border-t border-[var(--border)] shrink-0">
+        <button
+          onClick={onSignOut}
+          className="flex items-center gap-[10px] px-3 py-2 rounded-lg text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)] w-full transition-all duration-150"
+        >
+          <IconLogout size={16} className="shrink-0" />
+          Sign out
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function usePageTitle(pathname: string): string {
+  if (pathname.startsWith('/dashboard'))    return 'Dashboard'
+  if (pathname.startsWith('/transactions')) return 'Transactions'
+  if (pathname.startsWith('/settings'))     return 'Settings'
+  return 'Property Tracker'
+}
+
+// ── Inner shell (uses useSearchParams) ───────────────────────────────────────
+function AppShellInner({ properties, children }: ShellProps) {
+  const pathname     = usePathname()
+  const searchParams = useSearchParams()
+  const router       = useRouter()
+  const supabase     = createClient()
+  const pageTitle    = usePageTitle(pathname)
+
+  const [drawerOpen, setDrawerOpen] = useState(false)
+
+  const propertyId      = searchParams.get('propertyId')
+  const currentProperty = (propertyId ? properties.find((p) => p.id === propertyId) : null) ?? properties[0]
+
+  async function handleSignOut() {
+    await supabase.auth.signOut()
+    router.push('/login')
+    router.refresh()
+  }
+
+  function navigateToProperty(id: string) {
+    if (id === '__add__') { router.push('/onboarding'); return }
+    const current = searchParams.get('propertyId')
+    if (id === current) return
+    // Navigate to the current page section (e.g. /dashboard) with new property
+    const pathParts = pathname.split('/').filter(Boolean)
+    const section = pathParts[1] ? `/${pathParts[0]}/${pathParts[1]}` : `/${pathParts[0] ?? 'dashboard'}`
+    router.push(`${section}?propertyId=${id}`)
+    setDrawerOpen(false)
+  }
+
+  const propertyLink = (href: string) =>
+    currentProperty ? `${href}?propertyId=${currentProperty.id}` : href
+
+  const sidebarProps: SidebarProps = {
+    properties,
+    currentProperty,
+    pathname,
+    propertyLink,
+    onNavigateToProperty: navigateToProperty,
+    onSignOut: handleSignOut,
+  }
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-[var(--bg-base)]">
+
+      {/* ── Desktop sidebar (lg+) ─────────────────────────────────────── */}
+      <aside className="hidden lg:flex print:hidden flex-col w-[220px] shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border)] h-screen">
+        <SidebarContent {...sidebarProps} />
+      </aside>
+
+      {/* ── Content column ────────────────────────────────────────────── */}
+      <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
+
+        {/* Top bar (hidden on lg+) */}
+        <header className="lg:hidden relative flex items-center justify-between px-4 h-14 bg-[var(--bg-surface)] border-b border-[var(--border)] shrink-0 z-30">
+          {/* Left: hamburger (tablet md+) or icon+name (mobile) */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              onClick={() => setDrawerOpen(true)}
+              className="hidden md:flex items-center justify-center w-8 h-8 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150"
+              aria-label="Open menu"
+            >
+              <IconMenu2 size={22} />
+            </button>
+            {/* Mobile icon+name */}
+            <div className="flex md:hidden items-center gap-2">
+              <div className="w-6 h-6 rounded-md bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+                <IconBuildingEstate size={13} style={{ color: 'var(--accent)' }} />
+              </div>
+              <span className="text-[14px] font-semibold text-[var(--text-primary)] truncate">Property Tracker</span>
+            </div>
+          </div>
+
+          {/* Center: page title */}
+          <span className="absolute left-1/2 -translate-x-1/2 text-[16px] font-semibold text-[var(--text-primary)] pointer-events-none whitespace-nowrap">
+            {pageTitle}
+          </span>
+
+          {/* Right: compact property selector */}
+          {properties.length > 0 && (
+            <div className="relative shrink-0">
+              <select
+                value={currentProperty?.id ?? ''}
+                onChange={(e) => navigateToProperty(e.target.value)}
+                className="appearance-none bg-[var(--bg-elevated)] border border-[var(--border)] rounded-lg pl-2.5 py-1.5 pr-6 text-[12px] text-[var(--text-primary)] cursor-pointer focus:outline-none focus:border-[var(--accent)] transition-colors max-w-[130px]"
+              >
+                {properties.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+                <option value="__add__">+ Add property</option>
+              </select>
+              <IconChevronDown
+                size={11}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+              />
+            </div>
+          )}
+        </header>
+
+        {/* Main content — bottom padding for mobile nav */}
+        <main className="flex-1 overflow-y-auto overflow-x-hidden pb-[72px] md:pb-0">
+          {children}
+        </main>
+
+        {/* ── Bottom tab nav (mobile only, < md) ─────────────────────── */}
+        <nav
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 flex bg-[var(--bg-surface)] border-t border-[var(--border)]"
+          style={{ height: 'calc(60px + env(safe-area-inset-bottom, 0px))', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+        >
+          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+            const active = pathname.startsWith(href)
+            return (
+              <Link
+                key={href}
+                href={propertyLink(href)}
+                className={cn(
+                  'flex flex-col items-center justify-center gap-1 flex-1 transition-colors duration-150',
+                  active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                )}
+              >
+                <Icon size={22} />
+                <span className="text-[10px] font-[500]">{label}</span>
+              </Link>
+            )
+          })}
+        </nav>
+
+      </div>
+
+      {/* ── Tablet hamburger drawer (md to lg-1) ─────────────────────── */}
+      {drawerOpen && (
+        <>
+          <div
+            className="fixed inset-0 bg-black/50 z-40"
+            onClick={() => setDrawerOpen(false)}
+          />
+          <aside
+            className="fixed left-0 top-0 h-full w-[260px] bg-[var(--bg-surface)] border-r border-[var(--border)] z-50 shadow-2xl overflow-y-auto"
+            style={{ animation: 'slideInLeft 250ms ease forwards' }}
+          >
+            <SidebarContent {...sidebarProps} onClose={() => setDrawerOpen(false)} />
+          </aside>
+        </>
+      )}
+
+    </div>
+  )
+}
+
+// ── Public export wrapped in Suspense ────────────────────────────────────────
+export function AppShell({ properties, children }: ShellProps) {
+  return (
+    <Suspense fallback={
+      <div className="flex h-screen overflow-hidden bg-[var(--bg-base)]">
+        <aside className="hidden lg:block w-[220px] shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border)]" />
+        <div className="flex-1 overflow-auto">{children}</div>
+      </div>
+    }>
+      <AppShellInner properties={properties}>{children}</AppShellInner>
+    </Suspense>
+  )
+}

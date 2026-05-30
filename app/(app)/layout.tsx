@@ -1,27 +1,20 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { AppNav } from '@/components/app-nav'
+import { AppShell } from '@/components/app-shell'
+import type { Property } from '@/lib/types'
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  // Check onboarding: does user have a property?
-  const { data: properties } = await supabase
+  const { data: propertiesData } = await supabase
     .from('properties')
-    .select('id')
+    .select('*')
     .eq('owner_uid', user.id)
-    .limit(1)
+    .order('created_at')
 
-  const hasProperty = (properties?.length ?? 0) > 0
+  const properties = (propertiesData ?? []) as Property[]
 
-  return (
-    <div className="flex h-full min-h-screen">
-      <AppNav hasProperty={hasProperty} />
-      <main className="flex-1 overflow-auto">
-        {children}
-      </main>
-    </div>
-  )
+  return <AppShell properties={properties}>{children}</AppShell>
 }

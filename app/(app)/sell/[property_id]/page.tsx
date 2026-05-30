@@ -1,0 +1,71 @@
+import { notFound, redirect } from 'next/navigation'
+import { createClient } from '@/lib/supabase/server'
+import { computeCurrentEquity } from '@/lib/equity'
+import { SellCalculator } from './sell-calculator'
+import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction } from '@/lib/types'
+
+export default async function SellPage({
+  params,
+}: {
+  params: Promise<{ property_id: string }>
+}) {
+  const { property_id } = await params
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/login')
+
+  const [propResult, mortgageResult, summaryResult, txnResult, scenariosResult] = await Promise.all([
+    supabase
+      .from('properties')
+      .select('*')
+      .eq('id', property_id)
+      .eq('owner_uid', user.id)
+      .single(),
+    supabase
+      .from('mortgages')
+      .select('*')
+      .eq('property_id', property_id)
+      .limit(1),
+    supabase
+      .from('yearly_mortgage_summaries')
+      .select('*')
+      .eq('property_id', property_id)
+      .order('year', { ascending: false }),
+    supabase
+      .from('transactions')
+      .select('*')
+      .eq('property_id', property_id),
+    supabase
+      .from('sale_scenarios')
+      .select('*')
+      .eq('property_id', property_id)
+      .order('created_at', { ascending: false }),
+  ])
+
+  if (!propResult.data) notFound()
+
+  const property = propResult.data as Property
+  const mortgage = (mortgageResult.data?.[0] ?? null) as Mortgage | null
+  const yearlySummaries = (summaryResult.data ?? []) as YearlyMortgageSummary[]
+  const latestSummary = yearlySummaries[0] ?? null
+  const allTransactions = (txnResult.data ?? []) as Transaction[]
+  const capitalImprovementTxns = allTransactions.filter((t) => t.category === 'capital_improvement')
+  const scenarios = (scenariosResult.data ?? []) as SaleScenario[]
+
+  const currentLoanBalance = mortgage
+    ? computeCurrentEquity(property, mortgage, latestSummary).currentLoanBalance
+    : 0
+
+  return (
+    <SellCalculator
+      property={property}
+      mortgage={mortgage}
+      currentLoanBalance={currentLoanBalance}
+      capitalImprovementTxns={capitalImprovementTxns}
+      allTransactions={allTransactions}
+      yearlySummaries={yearlySummaries}
+      scenarios={scenarios}
+    />
+  )
+}

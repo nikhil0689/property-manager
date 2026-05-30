@@ -1,81 +1,58 @@
-import type {
-  Property,
-  Mortgage,
-  LoanBalanceSnapshot,
-  PropertyValuation,
-  ExpenseEntry,
-} from './types'
-import {
-  generateAmortizationSchedule,
-  getComputedBalanceAtYearEnd,
-} from './amortization'
+import type { Property, Mortgage, YearlyMortgageSummary } from './types'
+import { getCurrentBalance, generateAmortizationSchedule } from './amortization'
 
 export interface EquityBreakdown {
-  total: number
-  downPayment: number
-  principalPaydown: number
-  appreciation: number
   currentLoanBalance: number
   currentPropertyValue: number
-  balanceSource: 'snapshot' | 'computed' | 'none'
+  downPayment: number
+  principalPaid: number
+  total: number
+  verifiedYear: number | null
 }
 
-export function computeEquity(
+function getCurrentBalanceFromSummary(
+  mortgage: Mortgage,
+  summary: YearlyMortgageSummary
+): number {
+  const schedule = generateAmortizationSchedule(mortgage)
+  const now = new Date()
+  const currentYear = now.getFullYear()
+  const currentMonth = now.getMonth() + 1
+
+  const monthsAfter = schedule.filter(
+    (e) =>
+      e.year > summary.year &&
+      (e.year < currentYear || (e.year === currentYear && e.month <= currentMonth))
+  )
+
+  const principalSinceSnapshot = monthsAfter.reduce((s, e) => s + e.principal, 0)
+  return Math.max(0, summary.ending_balance - principalSinceSnapshot)
+}
+
+export function computeCurrentEquity(
   property: Property,
   mortgage: Mortgage,
-  snapshots: LoanBalanceSnapshot[],
-  valuations: PropertyValuation[],
-  extraPrincipalPayments: ExpenseEntry[],
-  year: number
+  latestSummary: YearlyMortgageSummary | null = null
 ): EquityBreakdown {
-  const valuation = valuations.find((v) => v.year === year)
-  const currentPropertyValue = valuation?.estimated_value ?? property.purchase_price
-
-  const snapshot = snapshots.find((s) => s.year === year)
   let currentLoanBalance: number
-  let balanceSource: 'snapshot' | 'computed' | 'none'
+  let verifiedYear: number | null = null
 
-  if (snapshot) {
-    currentLoanBalance = snapshot.end_balance
-    balanceSource = 'snapshot'
+  if (latestSummary) {
+    currentLoanBalance = getCurrentBalanceFromSummary(mortgage, latestSummary)
+    verifiedYear = latestSummary.year
   } else {
-    const schedule = generateAmortizationSchedule(mortgage)
-    const computed = getComputedBalanceAtYearEnd(schedule, year)
-    if (computed !== null) {
-      currentLoanBalance = computed
-      balanceSource = 'computed'
-    } else {
-      currentLoanBalance = mortgage.original_balance
-      balanceSource = 'none'
-    }
+    currentLoanBalance = getCurrentBalance(mortgage)
   }
 
-  const extraPrincipal = extraPrincipalPayments
-    .filter((e) => e.year <= year)
-    .reduce((sum, e) => sum + e.amount, 0)
-
-  const principalPaydown =
-    mortgage.original_balance - currentLoanBalance + extraPrincipal
-  const appreciation = currentPropertyValue - property.purchase_price
+  const currentPropertyValue = property.purchase_price
+  const principalPaid = mortgage.original_balance - currentLoanBalance
 
   return {
-    total: currentPropertyValue - currentLoanBalance,
-    downPayment: property.down_payment,
-    principalPaydown,
-    appreciation,
     currentLoanBalance,
     currentPropertyValue,
-    balanceSource,
+    downPayment: property.down_payment,
+    principalPaid,
+    total: currentPropertyValue - currentLoanBalance,
+    verifiedYear,
   }
-}
-
-export function computeCashFlow(
-  incomeTotal: number,
-  expenseEntries: ExpenseEntry[]
-) {
-  const totalExpenses = expenseEntries
-    .filter((e) => e.category !== 'extra_principal')
-    .reduce((sum, e) => sum + e.amount, 0)
-  const netCashFlow = incomeTotal - totalExpenses
-  return { totalExpenses, netCashFlow }
 }

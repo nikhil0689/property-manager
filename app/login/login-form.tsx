@@ -96,7 +96,7 @@ export function LoginForm() {
           </Button>
           <button
             type="button"
-            className="text-sm text-muted-foreground hover:text-foreground transition-colors"
+            className="text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150"
             onClick={() => { setMode(mode === 'signin' ? 'signup' : 'signin'); setError(null) }}
           >
             {mode === 'signin' ? "Don't have an account? Sign up" : 'Already have an account? Sign in'}

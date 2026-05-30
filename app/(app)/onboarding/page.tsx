@@ -7,16 +7,8 @@ export default async function OnboardingPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const { data: properties } = await supabase
-    .from('properties')
-    .select('id')
-    .eq('owner_uid', user.id)
-    .limit(1)
-
-  if ((properties?.length ?? 0) > 0) redirect('/dashboard')
-
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+    <div className="min-h-screen flex items-center justify-center bg-[var(--bg-base)] p-4">
       <OnboardingWizard userId={user.id} />
     </div>
   )

@@ -18,3 +18,11 @@ export const MONTHS = [
 export function currentYear(): number {
   return new Date().getFullYear()
 }
+
+export function monthName(month: number): string {
+  return new Date(2000, month - 1).toLocaleString('en-US', { month: 'long' })
+}
+
+export function formatDateShort(dateStr: string): string {
+  return new Date(dateStr + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}

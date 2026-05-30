@@ -1,0 +1,61 @@
+import { redirect } from 'next/navigation'
+import { createClient } from '@/lib/supabase/server'
+import { TransactionsClient } from './transactions-client'
+import { ensureMortgageEntriesUpToDate } from '@/lib/mortgage-auto-gen'
+import type { Property, Mortgage, Transaction } from '@/lib/types'
+
+export default async function TransactionsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ propertyId?: string; year?: string }>
+}) {
+  const { propertyId, year: yearParam } = await searchParams
+
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/login')
+
+  const { data: propertiesData } = await supabase
+    .from('properties')
+    .select('*')
+    .eq('owner_uid', user.id)
+    .order('created_at')
+
+  if (!propertiesData?.length) redirect('/onboarding')
+
+  const properties = propertiesData as Property[]
+  const property = (propertyId ? properties.find((p) => p.id === propertyId) : undefined) ?? properties[0]
+
+  const { data: mortgages } = await supabase
+    .from('mortgages')
+    .select('*')
+    .eq('property_id', property.id)
+    .limit(1)
+
+  const mortgage = (mortgages?.[0] ?? null) as Mortgage | null
+  if (mortgage) {
+    await ensureMortgageEntriesUpToDate(supabase, property.id, mortgage)
+  }
+
+  const query = supabase
+    .from('transactions')
+    .select('*')
+    .eq('property_id', property.id)
+    .order('year', { ascending: false })
+    .order('month', { ascending: false })
+    .order('date', { ascending: false })
+    .order('created_at', { ascending: false })
+
+  if (yearParam) query.eq('year', parseInt(yearParam))
+
+  const { data: transactions } = await query
+
+  return (
+    <TransactionsClient
+      properties={properties}
+      property={property}
+      transactions={(transactions ?? []) as Transaction[]}
+      filterYear={yearParam ?? ''}
+    />
+  )
+}

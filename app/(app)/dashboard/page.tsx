@@ -1,73 +1,86 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { currentYear } from '@/lib/format'
 import { DashboardClient } from './dashboard-client'
-import type {
-  Property, Mortgage, LoanBalanceSnapshot,
-  IncomeEntry, ExpenseEntry, PropertyValuation,
-} from '@/lib/types'
+import { ensureMortgageEntriesUpToDate } from '@/lib/mortgage-auto-gen'
+import { currentYear } from '@/lib/format'
+import { getYearStatus } from '@/lib/types'
+import type { Property, Mortgage, Transaction, YearStatus, YearlyMortgageSummary } from '@/lib/types'
 
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ year?: string }>
+  searchParams: Promise<{ propertyId?: string; year?: string }>
 }) {
-  const { year: yearParam } = await searchParams
+  const { propertyId, year: yearParam } = await searchParams
   const year = yearParam ? parseInt(yearParam) : currentYear()
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const { data: properties } = await supabase
+  const { data: propertiesData } = await supabase
     .from('properties')
     .select('*')
     .eq('owner_uid', user.id)
-    .limit(1)
+    .order('created_at')
 
-  if (!properties || properties.length === 0) redirect('/onboarding')
+  if (!propertiesData?.length) redirect('/onboarding')
 
-  const property = properties[0] as Property
+  const properties = propertiesData as Property[]
+  const property   = (propertyId ? properties.find((p) => p.id === propertyId) : undefined) ?? properties[0]
 
-  const [
-    { data: mortgages },
-    { data: snapshots },
-    { data: incomeEntries },
-    { data: expenseEntries },
-    { data: valuations },
-  ] = await Promise.all([
-    supabase.from('mortgages').select('*').eq('property_id', property.id).limit(1),
-    supabase.from('loan_balance_snapshots').select('*').eq('property_id', property.id),
-    supabase.from('income_entries').select('*').eq('property_id', property.id).eq('year', year),
-    supabase.from('expense_entries').select('*').eq('property_id', property.id).eq('year', year),
-    supabase.from('property_valuations').select('*').eq('property_id', property.id),
-  ])
-
-  // For equity chart: get all expenses for extra_principal across all years
-  const { data: allExtraPrincipal } = await supabase
-    .from('expense_entries')
+  const { data: mortgages } = await supabase
+    .from('mortgages')
     .select('*')
     .eq('property_id', property.id)
-    .eq('category', 'extra_principal')
+    .limit(1)
 
   const mortgage = (mortgages?.[0] ?? null) as Mortgage | null
 
-  // Determine available years for year selector
-  const purchaseYear = new Date(property.purchase_date).getFullYear()
+  if (mortgage) {
+    await ensureMortgageEntriesUpToDate(supabase, property.id, mortgage)
+  }
+
+  const [yearTxnResult, allTxnResult, summaryResult] = await Promise.all([
+    supabase
+      .from('transactions')
+      .select('*')
+      .eq('property_id', property.id)
+      .eq('year', year),
+    supabase
+      .from('transactions')
+      .select('year, category, auto_generated, entry_style')
+      .eq('property_id', property.id),
+    supabase
+      .from('yearly_mortgage_summaries')
+      .select('*')
+      .eq('property_id', property.id)
+      .order('year', { ascending: false })
+      .limit(1),
+  ])
+
+  const latestSummary = (summaryResult.data?.[0] ?? null) as YearlyMortgageSummary | null
+
+  const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
   const years: number[] = []
-  for (let y = purchaseYear; y <= currentYear() + 1; y++) years.push(y)
+  for (let y = purchaseYear; y <= currentYear(); y++) years.push(y)
+
+  const allAsTransactions = (allTxnResult.data ?? []) as Pick<Transaction, 'year' | 'category' | 'auto_generated' | 'entry_style'>[]
+  const yearStatuses: Record<number, YearStatus> = {}
+  for (const y of years) {
+    yearStatuses[y] = getYearStatus(allAsTransactions as Transaction[], y)
+  }
 
   return (
     <DashboardClient
+      properties={properties}
       property={property}
       mortgage={mortgage}
-      snapshots={(snapshots ?? []) as LoanBalanceSnapshot[]}
-      incomeEntries={(incomeEntries ?? []) as IncomeEntry[]}
-      expenseEntries={(expenseEntries ?? []) as ExpenseEntry[]}
-      valuations={(valuations ?? []) as PropertyValuation[]}
-      allExtraPrincipal={(allExtraPrincipal ?? []) as ExpenseEntry[]}
+      transactions={(yearTxnResult.data ?? []) as Transaction[]}
+      yearStatuses={yearStatuses}
       year={year}
       years={years}
+      latestSummary={latestSummary}
     />
   )
 }

@@ -1,1 +1,938 @@
-@AGENTS.md
+
+# Rental Property Equity Tracker
+
+## How to work on this project
+- Read this entire file before making any changes
+- Never create tables, pages, or components not defined below
+- Run `npm run lint` before finishing any task
+- Use @supabase/ssr for all Supabase clients
+- Server Components for data fetching
+- Client Components only for interactive UI
+- Never modify auto_generated = true transactions directly
+- When mortgage terms change, delete and regenerate
+  all auto_generated transactions, do not patch them
+
+## Technical stack
+- Next.js App Router
+- Supabase Postgres
+- Vercel hosting
+- Tailwind CSS + shadcn/ui
+
+---
+
+## Product requirements
+
+# Rental Property Equity Tracker
+
+## Goal
+A Next.js web app for tracking rental property financials —
+income, expenses, mortgage, and equity growth across multiple
+years. Replaces a manual spreadsheet with a clean dashboard.
+
+## Tech stack
+- Framework: Next.js (App Router)
+- Database: Supabase (Postgres)
+- Hosting: Vercel
+- Styling: Tailwind CSS
+- Auth: Supabase Auth
+- UI components: shadcn/ui
+
+---
+
+## Cleanup — remove anything not listed in this prompt
+Drop any tables, pages, components, or UI not explicitly
+defined below. Do not keep legacy code from previous
+iterations.
+
+---
+
+## Database schema
+
+### properties
+| column         | type      | notes                        |
+|----------------|-----------|------------------------------|
+| id             | uuid      | primary key                  |
+| owner_uid      | uuid      | FK → auth.users (RLS)        |
+| name           | text      | nickname e.g. "123 Maple St" |
+| address        | text      | optional                     |
+| purchase_price | numeric   |                              |
+| purchase_date  | date      |                              |
+| down_payment   | numeric   | equity portion only          |
+| closing_costs  | numeric   | nullable                     |
+| created_at     | timestamp |                              |
+
+### mortgages
+| column           | type    | notes                      |
+|------------------|---------|----------------------------|
+| id               | uuid    | primary key                |
+| property_id      | uuid    | FK → properties            |
+| original_balance | numeric |                            |
+| interest_rate    | numeric | e.g. 0.0325 for 3.25%     |
+| term_months      | integer | 180 or 360                 |
+| origination_date | date    | actual closing date        |
+| start_date       | date    | first payment date         |
+
+### transactions
+| column          | type      | notes                          |
+|-----------------|-----------|--------------------------------|
+| id              | uuid      | primary key                    |
+| property_id     | uuid      | FK → properties                |
+| type            | text      | 'income' or 'expense'          |
+| category        | text      | see enum below                 |
+| amount          | numeric   |                                |
+| entry_style     | text      | 'dated' or 'annual_lump'       |
+| date            | date      | set if entry_style = 'dated'   |
+| year            | integer   | always set                     |
+| month           | integer   | set only if entry_style=dated  |
+| notes           | text      | optional                       |
+| paid_via_escrow | boolean   | default false                  |
+| auto_generated  | boolean   | true for mortgage from schedule|
+| created_at      | timestamp |                                |
+
+Category enum:
+  Income:   rental_income
+  Expense:  mortgage_pi, extra_principal,
+            water, sewer, home_warranty,
+            repairs, capital_improvement,
+            cleaning, home_insurance,
+            flood_insurance, pest_control,
+            property_tax, pmi, other
+
+  capital_improvement: value-adding work (roof, HVAC, etc.)
+    - included in net CF and total cash out
+    - excluded from operating CF (same as mortgage_pi/extra_principal)
+    - displayed as a separate section below operating expenses
+
+### yearly_mortgage_summaries
+| column                 | type      | notes                      |
+|------------------------|-----------|----------------------------|
+| id                     | uuid      | primary key                |
+| property_id            | uuid      | FK → properties            |
+| year                   | integer   |                            |
+| interest_paid          | numeric   | 1098 box 1                 |
+| beginning_balance      | numeric   | 1098 box 2                 |
+| ending_balance         | numeric   | year end balance           |
+| principal_paid         | numeric   | computed: begin − end      |
+| pmi_paid               | numeric   | 1098 box 5, nullable       |
+| escrow_insurance       | numeric   | hazard insurance disbursed |
+| escrow_taxes           | numeric   | property taxes disbursed   |
+| escrow_closing_balance | numeric   | informational only         |
+| interest_on_escrow     | numeric   | informational only         |
+| source                 | text      | always '1098'              |
+| entered_at             | timestamp |                            |
+
+These are the ONLY four tables. Do not create any others.
+
+---
+
+## Auth
+- Supabase Auth, email + password
+- First login → onboarding
+- Subsequent logins → /dashboard
+- Multiple properties → land on last viewed property
+
+## RLS
+Enable on all tables.
+properties: owner_uid = auth.uid()
+All other tables: accessible via property_id →
+  properties → owner_uid = auth.uid()
+
+---
+
+## Onboarding
+Triggered on first login or "Add another property."
+Multi-step wizard. Progress indicator: Step 1 of 3.
+Max 4 fields per step.
+
+### Step 1 — Property details
+- Property nickname (required)
+- Address (optional)
+- Purchase price (required)
+- Purchase date (required)
+- Down payment — toggle between two modes:
+    Mode A: dollar amount
+    Mode B: percentage of purchase price
+            app computes: down_payment =
+            purchase_price × (pct / 100)
+            show computed amount live below field
+- Closing costs (optional)
+  Helper: "Found on your Closing Disclosure. Includes
+  lender fees, title insurance, escrow setup, prepaid
+  interest. You can add this later."
+  "Skip for now" → saves null
+
+### Step 2 — Loan details
+- Original loan amount (required)
+- Annual interest rate % (required)
+- Origination date — full date, actual closing date
+  (required)
+- First payment date — month + year picker (required)
+- Loan term — selector: 15 years / 30 years (required)
+
+App computes and displays live:
+  Monthly P+I: $X,XXX.XX
+  (standard amortization formula:
+   M = P × [r(1+r)^n] / [(1+r)^n − 1])
+
+### Step 3 — Review and confirm
+Clean summary of all entered values.
+"Edit" link next to each section to go back.
+"Confirm and go to dashboard" button.
+On confirm → redirect to /dashboard.
+
+---
+
+## Multi-property support
+- User can own multiple properties
+- Property switcher in top nav
+- "Add another property" always visible
+- Each property uses the same onboarding flow
+- Dashboard always shows selected property data
+
+---
+
+## Amortization utility
+Pure function, no side effects, not stored in database:
+  generateAmortizationSchedule(mortgage) → monthly entries[]
+
+  monthly_rate = interest_rate / 12
+  monthly_pi = P × [r(1+r)^n] / [(1+r)^n − 1]
+  Each entry: { month, year, principal, interest, balance }
+
+  For origination year only — compute prepaid interest:
+    days = days_in_origination_month − origination_day
+    prepaid = original_balance × (rate/12)
+              × (days / days_in_origination_month)
+  Add prepaid to first year interest total.
+  Do not add it as a schedule entry.
+
+Always use start_date as first schedule entry.
+Memoize per mortgage record — called frequently.
+
+---
+
+## Auto-generated mortgage transactions
+On property creation and whenever mortgage terms change:
+  Generate mortgage_pi transactions for every month
+  from start_date to current month.
+  Mark auto_generated = true.
+  User cannot edit or delete these.
+  Show lock icon with tooltip: "Auto-generated from
+  mortgage schedule. Edit in Settings to change."
+
+When mortgage terms are edited → delete all
+auto_generated = true transactions and regenerate.
+
+---
+
+## Year and month auto-generation
+From purchase_date to current month, auto-generate
+year and month slots. User never creates these manually.
+
+Rules:
+- Years: purchase year to current year
+- Months before purchase_date → locked
+- Months after current month → locked
+- Purchase month → open for expenses, locked for income
+  if rent started the following month
+- All other past months → open
+
+---
+
+## Two mortgage entry paths
+
+### Path A — Real-time monthly logging
+User logs mortgage payment as it happens.
+  category: mortgage_pi
+  entry_style: dated
+  amount: full payment amount
+  date: exact payment date
+Optional — user can skip and use Path B only.
+
+### Path B — 1098 annual entry
+User enters 1098 form data once a year.
+Saved to yearly_mortgage_summaries.
+This is the more accurate path.
+
+Fields collected from 1098 form:
+- Tax year
+- Mortgage interest paid (box 1)
+- Outstanding principal at start of year (box 2)
+- Remaining balance at end of year
+- PMI paid (box 5) — optional
+- Hazard / home insurance disbursed via escrow
+- Property taxes disbursed via escrow
+- Escrow closing balance (informational only)
+- Interest on escrow (informational only)
+
+After saving, app auto-computes:
+  principal_paid = beginning_balance − ending_balance
+  scheduled_principal = sum from amortization for year
+  extra_principal = principal_paid − scheduled_principal
+
+If extra_principal > $50:
+  Show: "It looks like you paid $X in extra principal
+  in [year]. This has been recorded automatically."
+  Auto-create extra_principal transaction:
+    entry_style: annual_lump
+    year: tax year
+    notes: "Detected from 1098 data"
+
+If extra_principal < −$50:
+  Show warning: "Your 1098 shows less principal paid
+  than expected. Your interest rate or start date may
+  need adjustment. Check Settings."
+
+### Escrow disbursements → auto-create expenses
+When user enters 1098 escrow disbursements:
+
+  escrow_insurance > 0 →
+    Auto-create transaction:
+      category: home_insurance
+      amount: escrow_insurance
+      entry_style: annual_lump
+      year: tax year
+      paid_via_escrow: true
+      notes: "From 1098 escrow disbursement"
+
+  escrow_taxes > 0 →
+    Auto-create transaction:
+      category: property_tax
+      amount: escrow_taxes
+      entry_style: annual_lump
+      year: tax year
+      paid_via_escrow: true
+      notes: "From 1098 escrow disbursement"
+
+  pmi_paid > 0 →
+    Auto-create transaction:
+      category: pmi
+      amount: pmi_paid
+      entry_style: annual_lump
+      year: tax year
+      paid_via_escrow: true
+      notes: "From 1098 PMI"
+
+### Double-count detection
+After auto-creating escrow-sourced entries, check for
+existing manual entries in same category and year.
+
+If duplicates found → show warning:
+  "You already have $X in [category] entries for [year].
+  Your 1098 shows $Y was paid via escrow. These may be
+  the same payment. Please review."
+  Show both entries side by side with delete buttons.
+
+---
+
+## Loan balance source of truth
+Priority order:
+1. yearly_mortgage_summaries.ending_balance (highest trust)
+2. Amortization schedule (fallback)
+
+When 1098 data exists for a year, use ending_balance as
+the base. Then add amortization-computed months on top
+for the current partial year.
+
+Example:
+  2024 1098 ending_balance = $318,657
+  Today = May 2026 → add 17 months of amortization
+  Result is more accurate than pure schedule from 2022.
+
+---
+
+## Transaction entry — two entry styles
+
+### Style 1 — Dated entry
+User pays something today → logs it today.
+  entry_style: dated
+  date: today (default, changeable)
+  year + month: derived from date
+
+### Style 2 — Annual lump sum
+User knows yearly total, not monthly breakdown.
+  entry_style: annual_lump
+  year: selected
+  month: null
+  date: null
+
+Both styles can coexist for same category and year.
+When both exist, show warning:
+  "You have both monthly entries ($X) and an annual
+  total ($Y) for [category] in [year]. The annual
+  total may overlap with your monthly entries.
+  Please review."
+Never auto-combine. Let user resolve.
+
+---
+
+## Property tax
+Paid twice a year — no special handling needed.
+User logs two separate dated entries in the months paid.
+e.g. April: $2,869 and October: $2,870
+Both use category: property_tax
+
+---
+
+## Pages and routes
+
+### /dashboard
+Default view. Shows selected property data.
+
+Property selector dropdown at top.
+"+ Add property" in dropdown.
+
+Year tabs: 2022  2023  2024  2025  2026
+  Gray dot  = no data
+  Amber dot = partial data
+  Green dot = data present
+Default: current year tab.
+
+Metric cards (6):
+  1. Current equity
+     = current_property_value − current_loan_balance
+     current_property_value = purchase_price (Phase 2,
+     no valuation entry yet)
+     current_loan_balance from priority order above
+
+  2. Loan balance
+     Show label: "Verified · [year] 1098" if snapshot
+     exists, else "Estimated · based on schedule"
+
+  3. Principal paid
+     = original_balance − current_loan_balance
+
+  4. Rental income YTD (selected year)
+
+  5. Operating cash flow YTD
+     = income − expenses (excl. mortgage_pi and
+     extra_principal)
+     Label clearly: "Excl. mortgage P+I"
+
+  6. Net cash flow YTD
+     = income − all expenses incl. mortgage_pi
+     Label clearly: "Incl. mortgage P+I"
+
+Equity breakdown card:
+  Property value:   $XXX,XXX
+  Loan balance:     $XXX,XXX
+  ─────────────────────────
+  Down payment:     $XX,XXX
+  Principal paid:   $XX,XXX
+  Appreciation:     —
+  ─────────────────────────
+  Total equity:     $XX,XXX
+  Data source shown next to each figure (estimated /
+  verified + year)
+
+Income vs expense bar (selected year):
+  Income:   ████  $XX,XXX
+  Expenses: ████  $XX,XXX
+
+Monthly income grid (selected year):
+  12 cells. Green = entry exists. Gray = no entry.
+  Locked = before purchase or future month.
+  Click cell → quick add pre-filled with that month
+  and rental_income category.
+
+Year completeness indicator:
+  All of rental_income, mortgage_pi, water, sewer,
+  property_tax, home_insurance have entries → green
+  Some missing → amber with "X categories missing"
+  None → gray
+
+### /transactions
+All entries for selected property.
+Filter by: year, category, type, entry_style.
+
+Grouped by year then month:
+  2023
+    December
+      Dec 5  · Water          · $58.00      [edit][delete]
+      Dec 5  · Rent           · $2,439.00   [edit][delete]
+    November
+      Nov 18 · Pest Control   · $58.00      [edit][delete]
+    Annual totals
+      Home Insurance (annual) · $652.00     [edit][delete]
+  1098 entered ✓ · 2023
+
+Auto-generated mortgage entries:
+  Show with lock icon. Not editable or deletable.
+
+### /transactions/[year]
+Year summary page.
+
+1098 section at top:
+  If not entered: "Have your [year] 1098?
+  Enter it for exact numbers." [Enter 1098] button
+  If entered: green "1098 entered ✓" badge
+  Show: interest $XX,XXX · principal $XX,XXX · [Edit]
+
+Reconciliation card (shown after 1098 entered):
+  SCHEDULE VS ACTUAL — [year]
+  ─────────────────────────────────────
+  Interest (computed):    $XX,XXX
+  Interest (1098):        $XX,XXX
+  Difference:             $XXX  ✓ or ⚠
+  ─────────────────────────────────────
+  Principal (computed):   $XX,XXX
+  Principal (1098):       $XX,XXX
+  Extra principal:        $XXX
+  ─────────────────────────────────────
+  Balance (computed):     $XXX,XXX
+  Balance (1098):         $XXX,XXX
+  Using 1098 balance ✓
+
+Year P&L summary:
+  INCOME
+    Rental income:        $XX,XXX
+  OPERATING EXPENSES
+    Mortgage P+I:         $XX,XXX  (auto)
+    Water:                $XX,XXX
+    Sewer:                $XX,XXX
+    Property tax:         $XX,XXX
+    Home insurance:       $XX,XXX
+    Flood insurance:      $XX,XXX
+    Home warranty:        $XX,XXX
+    Repairs:              $XX,XXX
+    Cleaning:             $XX,XXX
+    Pest control:         $XX,XXX
+    PMI:                  $XX,XXX
+    Extra principal:      $XX,XXX
+    ────────────────────────────
+    Total expenses:       $XX,XXX
+  ────────────────────────────────
+  Operating cash flow:    $XX,XXX
+  Net cash flow:          $XX,XXX
+
+Show "Partial year" badge on purchase year and
+current year.
+
+### /settings
+Property details section:
+  Edit all Step 1 onboarding fields.
+  Closing costs — add/edit if not entered at onboarding.
+  Show nudge if closing_costs is null:
+    "Add closing costs for more accurate ROI."
+
+Loan details section:
+  Edit all Step 2 onboarding fields.
+  Any change → recompute amortization and regenerate
+  auto-generated mortgage transactions.
+
+Danger zone:
+  Delete property (with confirmation dialog).
+  Deletes property and all associated records.
+
+---
+
+## Quick add — floating + button
+Always visible on dashboard and transactions pages.
+Opens a simple form:
+  - Type: Income / Expense (toggle, default Expense)
+  - Category: dropdown filtered by type
+  - Amount: number field
+  - Entry style toggle: "Exact date" / "Full year total"
+    Exact date → show date picker (default today)
+    Full year total → show year selector
+  - Notes: optional
+
+One tap to save. No navigation away from current page.
+
+---
+
+## Implementation notes
+
+### Supabase
+- @supabase/ssr for server and browser clients
+- Server Components for all data fetching
+- Client Components only for forms, wizards,
+  quick add, inline edits
+
+### Currency
+toLocaleString('en-US', { style: 'currency',
+currency: 'USD' })
+
+### Colors
+Positive / income / equity = green
+Negative / expense = red or amber
+Neutral = default text color
+
+### Design
+- Tailwind CSS, dark mode via dark: classes
+- shadcn/ui for dialogs, dropdowns, tables, forms
+- Desktop-first, mobile responsive
+- Clean minimal aesthetic — no decorative elements
+
+### No features beyond this prompt
+Do not build anything not explicitly described above.
+No reports page, no property valuations, no charts,
+no export. Those come in future phases.
+
+## UI Design System
+
+### Overall aesthetic
+Warm, approachable, and premium. Dark mode first.
+Think Notion meets a high-end finance dashboard.
+Numbers are the hero — every key metric should
+be immediately readable and visually prominent.
+No cold grays or harsh blacks. Everything feels
+intentional and crafted, not generic.
+
+### Color palette
+
+Background layers (dark mode):
+  --bg-base:        #0F0E0D  (page background — warm near-black)
+  --bg-surface:     #1A1916  (cards, panels)
+  --bg-elevated:    #242220  (hover states, nested cards)
+  --bg-input:       #2A2825  (form inputs, dropdowns)
+
+Text:
+  --text-primary:   #F5F0E8  (headings, key numbers — warm white)
+  --text-secondary: #A09880  (labels, descriptions)
+  --text-muted:     #6B6456  (placeholders, hints)
+
+Accent — warm amber (primary brand color):
+  --accent:         #E8A830  (primary buttons, active states,
+                              highlighted numbers)
+  --accent-soft:    #2A2210  (accent background tint)
+  --accent-border:  #5C4418  (accent card borders)
+
+Semantic colors:
+  --positive:       #4CAF7D  (income, equity gains, positive CF)
+  --positive-soft:  #0F2A1A  (positive value backgrounds)
+  --negative:       #E05C4B  (expenses, negative cash flow)
+  --negative-soft:  #2A100E  (negative value backgrounds)
+  --neutral:        #8B9BB4  (estimated values, pending)
+
+Borders:
+  --border:         #2E2B27  (default card borders)
+  --border-subtle:  #1F1D1A  (dividers within cards)
+
+### Typography
+Font: Inter (already in most Next.js projects)
+  or system-ui as fallback
+
+Hero numbers (metric cards):
+  font-size: 2rem (32px)
+  font-weight: 700
+  color: --text-primary
+  letter-spacing: -0.02em
+
+Section headings:
+  font-size: 0.75rem (12px)
+  font-weight: 600
+  color: --text-secondary
+  letter-spacing: 0.08em
+  text-transform: uppercase
+
+Body / labels:
+  font-size: 0.875rem (14px)
+  font-weight: 400
+  color: --text-secondary
+
+Card titles:
+  font-size: 1rem (16px)
+  font-weight: 500
+  color: --text-primary
+
+### Metric cards
+The most important UI element. Make numbers pop.
+
+  Background: --bg-surface
+  Border: 1px solid --border
+  Border radius: 12px
+  Padding: 24px
+
+  Label (top):
+    font-size: 11px
+    font-weight: 600
+    letter-spacing: 0.08em
+    text-transform: uppercase
+    color: --text-secondary
+
+  Value (middle):
+    font-size: 2rem
+    font-weight: 700
+    color: --text-primary
+    margin: 8px 0 4px
+
+  Subtext (bottom):
+    font-size: 12px
+    color: --text-secondary
+
+  Positive value → color: --positive
+  Negative value → color: --negative
+  Estimated value → color: --neutral
+    + small "estimated" badge next to it
+
+  On hover: border-color → --border-subtle brightened
+             background → --bg-elevated
+
+  Active/featured card (e.g. Total Equity):
+    border-color: --accent-border
+    background: linear gradient from --bg-surface
+    to a very subtle --accent-soft
+    Value color: --accent
+
+### Cards and panels
+  Background: --bg-surface
+  Border: 1px solid --border
+  Border radius: 12px
+  Padding: 20px 24px
+
+  Card header:
+    display: flex
+    justify-content: space-between
+    align-items: center
+    padding-bottom: 16px
+    border-bottom: 1px solid --border-subtle
+    margin-bottom: 16px
+
+  Inner dividers: 1px solid --border-subtle
+
+### Sidebar navigation
+  Background: --bg-surface
+  Border-right: 1px solid --border
+  Width: 220px
+
+  App logo/name:
+    font-size: 15px
+    font-weight: 600
+    color: --text-primary
+    padding: 20px 16px
+    border-bottom: 1px solid --border
+
+  Nav items:
+    padding: 8px 12px
+    border-radius: 8px
+    font-size: 14px
+    color: --text-secondary
+    display: flex
+    align-items: center
+    gap: 10px
+
+  Active nav item:
+    background: --accent-soft
+    color: --accent
+    font-weight: 500
+    border: 1px solid --accent-border
+
+  Hover:
+    background: --bg-elevated
+    color: --text-primary
+
+### Buttons
+  Primary button:
+    background: --accent
+    color: #0F0E0D
+    font-weight: 600
+    font-size: 14px
+    padding: 10px 20px
+    border-radius: 8px
+    border: none
+    hover: brightness(1.1)
+
+  Secondary button:
+    background: transparent
+    color: --text-primary
+    border: 1px solid --border
+    padding: 10px 20px
+    border-radius: 8px
+    hover: background --bg-elevated
+
+  Destructive button:
+    background: --negative-soft
+    color: --negative
+    border: 1px solid --negative (at 30% opacity)
+
+### Form inputs
+  Background: --bg-input
+  Border: 1px solid --border
+  Border radius: 8px
+  Padding: 10px 14px
+  Font size: 14px
+  Color: --text-primary
+
+  Placeholder: --text-muted
+
+  Focus:
+    border-color: --accent
+    outline: none
+    box-shadow: 0 0 0 3px (--accent at 15% opacity)
+
+  Label above input:
+    font-size: 12px
+    font-weight: 500
+    color: --text-secondary
+    margin-bottom: 6px
+
+### Year tabs
+  Container:
+    background: --bg-elevated
+    border-radius: 10px
+    padding: 4px
+    display: inline-flex
+    gap: 2px
+
+  Tab:
+    padding: 6px 16px
+    border-radius: 7px
+    font-size: 13px
+    font-weight: 500
+    color: --text-secondary
+    cursor: pointer
+
+  Active tab:
+    background: --bg-surface
+    color: --text-primary
+    border: 1px solid --border
+
+  Status dot (3px circle, right of year label):
+    Gray  = #3A3835
+    Amber = --accent
+    Green = --positive
+
+### Transaction list rows
+  Padding: 12px 16px
+  Border-bottom: 1px solid --border-subtle
+
+  Left: category icon in a small rounded square
+    (12x12 icon inside 32x32 container)
+    Each category has a distinct warm color:
+      rental_income   → amber bg, amber icon
+      mortgage_pi     → neutral blue bg
+      water/sewer     → teal bg
+      insurance       → purple bg
+      repairs         → orange bg
+      property_tax    → red bg
+      other expenses  → gray bg
+
+  Middle: category name + date/year label below
+  Right: amount, colored positive/negative
+
+  Locked/auto-generated rows:
+    opacity: 0.6
+    lock icon (12px) next to amount
+
+### Monthly income grid
+  12 cells in a 6x2 grid
+  Cell size: equal width, ~60px tall
+  Border-radius: 8px
+  Gap: 6px
+
+  Empty cell:
+    background: --bg-elevated
+    border: 1px solid --border-subtle
+    color: --text-muted
+
+  Filled cell:
+    background: --positive-soft
+    border: 1px solid (--positive at 30% opacity)
+    color: --positive
+    font-weight: 600
+
+  Locked cell:
+    background: --bg-base
+    border: 1px dashed --border-subtle
+    color: --text-muted
+    opacity: 0.4
+    cursor: not-allowed
+
+  Month label: 10px, uppercase, --text-muted
+  Amount: 13px, font-weight 600
+
+### Equity breakdown rows
+  Each row:
+    display: flex
+    justify-content: space-between
+    padding: 10px 0
+    border-bottom: 1px solid --border-subtle
+
+  Label: --text-secondary, 14px
+  Value: --text-primary, 14px, font-weight 500
+
+  Total equity row:
+    font-size: 16px
+    font-weight: 700
+    color: --accent
+    border-top: 1px solid --border
+    padding-top: 14px
+    margin-top: 4px
+
+### 1098 reconciliation card
+  Border: 1px solid --accent-border
+  Background: --accent-soft
+  Border-radius: 12px
+  Padding: 20px 24px
+
+  Verified rows: --positive with checkmark icon
+  Warning rows: --accent with warning icon
+  Values: font-weight 600, slightly larger (15px)
+
+### Quick add floating button
+  Position: fixed bottom-right
+  Width/height: 52px circle
+  Background: --accent
+  Color: #0F0E0D
+  Font-size: 24px (the + icon)
+  Box-shadow: 0 4px 24px (--accent at 30% opacity)
+  hover: scale(1.05)
+  active: scale(0.97)
+
+### Onboarding wizard
+  Full page centered layout
+  Max-width: 480px
+  Background: --bg-surface card
+  Border: 1px solid --border
+  Border-radius: 16px
+  Padding: 40px
+
+  Progress bar:
+    Full width at top of card
+    Height: 3px
+    Background: --bg-elevated
+    Fill: --accent
+    Border-radius: 99px
+    Animate fill on step change
+
+  Step label:
+    "Step X of 3"
+    font-size: 12px
+    color: --text-muted
+    margin-bottom: 8px
+
+  Step title:
+    font-size: 20px
+    font-weight: 600
+    color: --text-primary
+    margin-bottom: 24px
+
+### Spacing scale
+  4px, 8px, 12px, 16px, 20px, 24px, 32px, 40px, 48px
+  Use these values only. No arbitrary spacing.
+
+### Animation
+  All transitions: 150ms ease
+  Hover state changes: 150ms
+  Page transitions: 200ms fade
+  Number changes: animate with countUp effect
+    (use a simple countUp on metric card values
+     when the page loads or year tab changes)
+
+### Light mode
+  Even though dark mode is primary, support light mode
+  via Tailwind's dark: classes.
+  Light mode bg-base: #FAFAF8 (warm white)
+  Light mode surfaces: #FFFFFF
+  Light mode text: #1A1916
+  All other tokens invert naturally.
+
+### Implementation
+  Define all tokens as CSS variables in globals.css
+  under :root (light) and .dark (dark mode).
+  Apply dark class to <html> by default.
+  Use Tailwind's arbitrary value syntax where needed:
+    e.g. bg-[var(--bg-surface)]
+  Or extend tailwind.config.js with these tokens
+  as custom colors for cleaner class names.

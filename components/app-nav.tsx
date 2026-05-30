@@ -2,30 +2,18 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import {
-  LayoutDashboard,
-  TrendingUp,
-  Receipt,
-  Home,
-  FileText,
-  Settings,
-  LogOut,
-  Building2,
-} from 'lucide-react'
+import { LayoutDashboard, ArrowLeftRight, Settings, LogOut, Building2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
 import { cn } from '@/lib/utils'
 
 const navItems = [
-  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/income', label: 'Income', icon: TrendingUp },
-  { href: '/expenses', label: 'Expenses', icon: Receipt },
-  { href: '/mortgage', label: 'Mortgage', icon: Home },
-  { href: '/reports', label: 'Reports', icon: FileText },
-  { href: '/settings', label: 'Settings', icon: Settings },
+  { href: '/dashboard',    label: 'Dashboard',    icon: LayoutDashboard },
+  { href: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { href: '/settings',     label: 'Settings',     icon: Settings },
 ]
 
-export function AppNav({ hasProperty }: { hasProperty: boolean }) {
+export function AppNav() {
   const pathname = usePathname()
   const router = useRouter()
   const supabase = createClient()
@@ -37,43 +25,41 @@ export function AppNav({ hasProperty }: { hasProperty: boolean }) {
   }
 
   return (
-    <nav className="w-56 flex-none border-r border-border bg-card flex flex-col">
-      <div className="p-4 border-b border-border">
+    <nav className="w-[220px] flex-none border-r border-[var(--border)] bg-[var(--bg-surface)] flex flex-col">
+      <div className="px-4 py-5 border-b border-[var(--border)]">
         <div className="flex items-center gap-2">
-          <Building2 className="h-5 w-5 text-primary" />
-          <span className="font-semibold text-sm">Property Tracker</span>
+          <Building2 className="h-5 w-5 text-[var(--accent)]" />
+          <span className="text-[15px] font-semibold text-[var(--text-primary)]">Property Tracker</span>
         </div>
       </div>
 
-      <div className="flex-1 p-3 space-y-1">
+      <div className="flex-1 p-3 space-y-0.5">
         {navItems.map(({ href, label, icon: Icon }) => {
           const active = pathname.startsWith(href)
-          const disabled = !hasProperty && href !== '/settings'
           return (
             <Link
               key={href}
-              href={disabled ? '#' : href}
+              href={href}
               className={cn(
-                'flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors',
+                'flex items-center gap-[10px] px-3 py-2 rounded-lg text-[14px] transition-all duration-150',
                 active
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                disabled && 'opacity-40 pointer-events-none'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium border border-[var(--accent-border)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
               )}
             >
-              <Icon className="h-4 w-4" />
+              <Icon className="h-4 w-4 shrink-0" />
               {label}
             </Link>
           )
         })}
       </div>
 
-      <div className="p-3 border-t border-border">
+      <div className="p-3 border-t border-[var(--border)]">
         <button
           onClick={handleSignOut}
-          className="flex items-center gap-3 px-3 py-2 rounded-md text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground w-full transition-colors"
+          className="flex items-center gap-[10px] px-3 py-2 rounded-lg text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] w-full transition-all duration-150"
         >
-          <LogOut className="h-4 w-4" />
+          <LogOut className="h-4 w-4 shrink-0" />
           Sign out
         </button>
       </div>

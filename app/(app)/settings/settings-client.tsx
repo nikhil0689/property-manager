@@ -7,45 +7,52 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Badge } from '@/components/ui/badge'
-import { Plus, Pencil } from 'lucide-react'
-import { formatUSD } from '@/lib/format'
-import type { Property, PropertyValuation, EscrowBalanceSnapshot } from '@/lib/types'
+import { Pencil, AlertTriangle } from 'lucide-react'
+import { formatUSD, formatPercent } from '@/lib/format'
+import { generateMortgageTransactions } from '@/lib/mortgage-auto-gen'
+import type { Property, Mortgage } from '@/lib/types'
 
 interface Props {
+  properties: Property[]
   property: Property
-  valuations: PropertyValuation[]
-  escrowSnapshots: EscrowBalanceSnapshot[]
-  years: number[]
+  mortgage: Mortgage | null
 }
 
-export function SettingsClient({ property: initialProperty, valuations: initialValuations, escrowSnapshots: initialEscrow, years }: Props) {
-  const [property, setProperty] = useState(initialProperty)
-  const [valuations, setValuations] = useState(initialValuations)
-  const [escrow, setEscrow] = useState(initialEscrow)
+function computeMonthlyPI(balance: number, annualRate: number, termMonths: number): number {
+  const r = annualRate / 12
+  if (r === 0) return balance / termMonths
+  return (balance * r) / (1 - Math.pow(1 + r, -termMonths))
+}
 
-  // Property editing
+export function SettingsClient({ properties, property: initialProperty, mortgage: initialMortgage }: Props) {
+  const [property, setProperty] = useState(initialProperty)
+  const [mortgage, setMortgage] = useState(initialMortgage)
+
   const [editingProp, setEditingProp] = useState(false)
   const [propForm, setPropForm] = useState({
-    name: property.name,
-    address: property.address ?? '',
+    name:           property.name,
+    address:        property.address ?? '',
     purchase_price: String(property.purchase_price),
-    purchase_date: property.purchase_date,
-    down_payment: String(property.down_payment),
+    purchase_date:  property.purchase_date,
+    down_payment:   String(property.down_payment),
+    closing_costs:  String(property.closing_costs ?? 0),
   })
   const [propSaving, setPropSaving] = useState(false)
 
-  // Valuation dialog
-  const [valDialogOpen, setValDialogOpen] = useState(false)
-  const [valForm, setValForm] = useState({ year: '', estimated_value: '', source: '' })
-  const [editingVal, setEditingVal] = useState<PropertyValuation | null>(null)
+  const [editingMort, setEditingMort] = useState(false)
+  const [mortForm, setMortForm] = useState({
+    original_balance: String(mortgage?.original_balance ?? ''),
+    interest_rate:    String(mortgage ? mortgage.interest_rate * 100 : ''),
+    term_months:      String(mortgage?.term_months ?? '360'),
+    origination_date: mortgage?.origination_date ?? '',
+    start_date:       mortgage?.start_date ?? '',
+  })
+  const [mortSaving, setMortSaving] = useState(false)
 
-  // Escrow dialog
-  const [escrowDialogOpen, setEscrowDialogOpen] = useState(false)
-  const [escrowForm, setEscrowForm] = useState({ year: '', closing_balance: '' })
-  const [editingEscrow, setEditingEscrow] = useState<EscrowBalanceSnapshot | null>(null)
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   const router = useRouter()
   const supabase = createClient()
@@ -55,11 +62,12 @@ export function SettingsClient({ property: initialProperty, valuations: initialV
     const { data } = await supabase
       .from('properties')
       .update({
-        name: propForm.name,
-        address: propForm.address || null,
+        name:           propForm.name,
+        address:        propForm.address || null,
         purchase_price: parseFloat(propForm.purchase_price),
-        purchase_date: propForm.purchase_date,
-        down_payment: parseFloat(propForm.down_payment),
+        purchase_date:  propForm.purchase_date,
+        down_payment:   parseFloat(propForm.down_payment),
+        closing_costs:  parseFloat(propForm.closing_costs) || 0,
       })
       .eq('id', property.id)
       .select()
@@ -72,71 +80,66 @@ export function SettingsClient({ property: initialProperty, valuations: initialV
     setPropSaving(false)
   }
 
-  function openAddVal() {
-    setEditingVal(null)
-    setValForm({ year: '', estimated_value: '', source: '' })
-    setValDialogOpen(true)
-  }
+  async function saveMortgageTerms() {
+    if (!mortgage) return
+    setMortSaving(true)
+    const balance = parseFloat(mortForm.original_balance) || 0
+    const rate    = (parseFloat(mortForm.interest_rate) || 0) / 100
+    const term    = parseInt(mortForm.term_months) || 360
 
-  function openEditVal(v: PropertyValuation) {
-    setEditingVal(v)
-    setValForm({ year: String(v.year), estimated_value: String(v.estimated_value), source: v.source ?? '' })
-    setValDialogOpen(true)
-  }
-
-  async function saveValuation() {
-    const payload = {
-      property_id: property.id,
-      year: parseInt(valForm.year),
-      estimated_value: parseFloat(valForm.estimated_value),
-      source: valForm.source || null,
+    const { data } = await supabase
+      .from('mortgages')
+      .update({
+        original_balance: balance,
+        interest_rate:    rate,
+        term_months:      term,
+        origination_date: mortForm.origination_date || null,
+        start_date:       mortForm.start_date,
+      })
+      .eq('id', mortgage.id)
+      .select()
+      .single()
+    if (data) {
+      setMortgage(data as Mortgage)
+      setEditingMort(false)
+      await generateMortgageTransactions(supabase, mortgage.property_id, data as Mortgage)
+      router.refresh()
     }
-    if (editingVal) {
-      const { data } = await supabase.from('property_valuations').update(payload).eq('id', editingVal.id).select().single()
-      if (data) setValuations((vs) => vs.map((v) => v.id === editingVal.id ? data as PropertyValuation : v))
+    setMortSaving(false)
+  }
+
+  async function deleteProperty() {
+    setDeleting(true)
+    await supabase.from('properties').delete().eq('id', property.id)
+    const remaining = properties.filter((p) => p.id !== property.id)
+    if (remaining.length > 0) {
+      router.push(`/dashboard?propertyId=${remaining[0].id}`)
     } else {
-      const { data } = await supabase.from('property_valuations').insert(payload).select().single()
-      if (data) setValuations((vs) => [...vs, data as PropertyValuation].sort((a, b) => a.year - b.year))
+      router.push('/onboarding')
     }
-    setValDialogOpen(false)
+    router.refresh()
   }
 
-  function openAddEscrow() {
-    setEditingEscrow(null)
-    setEscrowForm({ year: '', closing_balance: '' })
-    setEscrowDialogOpen(true)
-  }
+  const computedPI = mortForm.original_balance && mortForm.interest_rate && mortForm.term_months
+    ? computeMonthlyPI(
+        parseFloat(mortForm.original_balance) || 0,
+        (parseFloat(mortForm.interest_rate) || 0) / 100,
+        parseInt(mortForm.term_months) || 360,
+      )
+    : null
 
-  function openEditEscrow(e: EscrowBalanceSnapshot) {
-    setEditingEscrow(e)
-    setEscrowForm({ year: String(e.year), closing_balance: String(e.closing_balance) })
-    setEscrowDialogOpen(true)
-  }
-
-  async function saveEscrow() {
-    const payload = {
-      property_id: property.id,
-      year: parseInt(escrowForm.year),
-      closing_balance: parseFloat(escrowForm.closing_balance),
-    }
-    if (editingEscrow) {
-      const { data } = await supabase.from('escrow_balance_snapshots').update(payload).eq('id', editingEscrow.id).select().single()
-      if (data) setEscrow((es) => es.map((e) => e.id === editingEscrow.id ? data as EscrowBalanceSnapshot : e))
-    } else {
-      const { data } = await supabase.from('escrow_balance_snapshots').insert(payload).select().single()
-      if (data) setEscrow((es) => [...es, data as EscrowBalanceSnapshot].sort((a, b) => a.year - b.year))
-    }
-    setEscrowDialogOpen(false)
-  }
+  const displayPI = mortgage
+    ? computeMonthlyPI(mortgage.original_balance, mortgage.interest_rate, mortgage.term_months)
+    : null
 
   return (
-    <div className="p-6 space-y-8 max-w-3xl">
-      <h1 className="text-2xl font-bold">Settings</h1>
+    <div className="px-4 pt-4 pb-6 md:px-6 md:pt-6 lg:px-10 lg:pt-8 space-y-6 md:space-y-8 max-w-3xl">
+      <h1 className="text-[20px] md:text-2xl font-bold text-[var(--text-primary)]">Settings</h1>
 
-      {/* Property details */}
+      {/* Property Details */}
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="text-base">Property Details</CardTitle>
+          <CardTitle className="text-sm md:text-base text-[var(--text-primary)]">Property Details</CardTitle>
           <Button variant="outline" size="sm" onClick={() => setEditingProp(!editingProp)}>
             <Pencil className="h-3.5 w-3.5 mr-1" /> {editingProp ? 'Cancel' : 'Edit'}
           </Button>
@@ -144,164 +147,114 @@ export function SettingsClient({ property: initialProperty, valuations: initialV
         <CardContent>
           {editingProp ? (
             <div className="space-y-4">
-              <Field label="Nickname">
-                <Input value={propForm.name} onChange={(e) => setPropForm((f) => ({ ...f, name: e.target.value }))} />
-              </Field>
-              <Field label="Address">
-                <Input value={propForm.address} onChange={(e) => setPropForm((f) => ({ ...f, address: e.target.value }))} />
-              </Field>
-              <div className="grid grid-cols-2 gap-4">
-                <Field label="Purchase Price">
-                  <Input type="number" value={propForm.purchase_price} onChange={(e) => setPropForm((f) => ({ ...f, purchase_price: e.target.value }))} />
-                </Field>
-                <Field label="Down Payment">
-                  <Input type="number" value={propForm.down_payment} onChange={(e) => setPropForm((f) => ({ ...f, down_payment: e.target.value }))} />
-                </Field>
+              <Field label="Nickname"><Input value={propForm.name} onChange={(e) => setPropForm((f) => ({ ...f, name: e.target.value }))} /></Field>
+              <Field label="Address"><Input value={propForm.address} onChange={(e) => setPropForm((f) => ({ ...f, address: e.target.value }))} placeholder="Optional" /></Field>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label="Purchase Price"><Input type="number" value={propForm.purchase_price} onChange={(e) => setPropForm((f) => ({ ...f, purchase_price: e.target.value }))} /></Field>
+                <Field label="Purchase Date"><Input type="date" value={propForm.purchase_date} onChange={(e) => setPropForm((f) => ({ ...f, purchase_date: e.target.value }))} /></Field>
+                <Field label="Down Payment"><Input type="number" value={propForm.down_payment} onChange={(e) => setPropForm((f) => ({ ...f, down_payment: e.target.value }))} /></Field>
+                <Field label="Closing Costs"><Input type="number" value={propForm.closing_costs} onChange={(e) => setPropForm((f) => ({ ...f, closing_costs: e.target.value }))} /></Field>
               </div>
-              <Field label="Purchase Date">
-                <Input type="date" value={propForm.purchase_date} onChange={(e) => setPropForm((f) => ({ ...f, purchase_date: e.target.value }))} />
-              </Field>
-              <Button onClick={savePropDetails} disabled={propSaving}>
-                {propSaving ? 'Saving…' : 'Save Changes'}
-              </Button>
+              <Button onClick={savePropDetails} disabled={propSaving}>{propSaving ? 'Saving…' : 'Save Changes'}</Button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-4 text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <InfoItem label="Nickname" value={property.name} />
               <InfoItem label="Address" value={property.address ?? '—'} />
               <InfoItem label="Purchase Price" value={formatUSD(property.purchase_price)} />
-              <InfoItem label="Down Payment" value={formatUSD(property.down_payment)} />
               <InfoItem label="Purchase Date" value={property.purchase_date} />
+              <InfoItem label="Down Payment" value={formatUSD(property.down_payment)} />
+              <InfoItem label="Closing Costs" value={property.closing_costs ? formatUSD(property.closing_costs) : '—'} />
             </div>
           )}
         </CardContent>
       </Card>
 
-      {/* Property valuations */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="text-base">Annual Property Valuations</CardTitle>
-          <Button variant="outline" size="sm" onClick={openAddVal}>
-            <Plus className="h-3.5 w-3.5 mr-1" /> Add Valuation
-          </Button>
-        </CardHeader>
-        <CardContent>
-          {valuations.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No valuations recorded. Add one per year for accurate equity tracking.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Year</TableHead>
-                  <TableHead className="text-right">Estimated Value</TableHead>
-                  <TableHead>Source</TableHead>
-                  <TableHead className="w-12" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {valuations.map((v) => (
-                  <TableRow key={v.id}>
-                    <TableCell>{v.year}</TableCell>
-                    <TableCell className="text-right font-medium">{formatUSD(v.estimated_value)}</TableCell>
-                    <TableCell className="text-muted-foreground text-sm">{v.source ?? '—'}</TableCell>
-                    <TableCell>
-                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditVal(v)}>
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+      {/* Loan Details */}
+      {mortgage && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CardTitle className="text-sm md:text-base text-[var(--text-primary)]">Loan Details</CardTitle>
+            <Button variant="outline" size="sm" onClick={() => setEditingMort(!editingMort)}>
+              <Pencil className="h-3.5 w-3.5 mr-1" /> {editingMort ? 'Cancel' : 'Edit'}
+            </Button>
+          </CardHeader>
+          <CardContent>
+            {editingMort ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label="Original Balance"><Input type="number" value={mortForm.original_balance} onChange={(e) => setMortForm((f) => ({ ...f, original_balance: e.target.value }))} /></Field>
+                  <Field label="Interest Rate (%)"><Input type="number" step="0.001" value={mortForm.interest_rate} onChange={(e) => setMortForm((f) => ({ ...f, interest_rate: e.target.value }))} /></Field>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label="Loan Term">
+                    <Select value={mortForm.term_months} onValueChange={(v) => setMortForm((f) => ({ ...f, term_months: v ?? '360' }))}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="360">30 years</SelectItem>
+                        <SelectItem value="180">15 years</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Origination Date"><Input type="date" value={mortForm.origination_date} onChange={(e) => setMortForm((f) => ({ ...f, origination_date: e.target.value }))} /></Field>
+                </div>
+                <Field label="First Payment Date"><Input type="date" value={mortForm.start_date} onChange={(e) => setMortForm((f) => ({ ...f, start_date: e.target.value }))} /></Field>
+                {computedPI !== null && isFinite(computedPI) && (
+                  <div className="rounded-lg border border-[var(--border)] p-3 bg-[var(--bg-elevated)]">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-[var(--text-secondary)]">Computed P&I</span>
+                      <span className="font-semibold text-[var(--accent)]">{formatUSD(computedPI)}/mo</span>
+                    </div>
+                  </div>
+                )}
+                <p className="text-xs text-[var(--text-muted)]">Saving will recompute the amortization schedule.</p>
+                <Button onClick={saveMortgageTerms} disabled={mortSaving}>{mortSaving ? 'Saving…' : 'Save Changes'}</Button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <InfoItem label="Original Balance" value={formatUSD(mortgage.original_balance)} />
+                <InfoItem label="Interest Rate" value={formatPercent(mortgage.interest_rate * 100)} />
+                <InfoItem label="Term" value={`${mortgage.term_months / 12} years`} />
+                <InfoItem label="Origination Date" value={mortgage.origination_date ?? '—'} />
+                <InfoItem label="First Payment Date" value={mortgage.start_date} />
+                {displayPI !== null && isFinite(displayPI) && (
+                  <InfoItem label="Monthly P&I" value={`${formatUSD(displayPI)}/mo`} />
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
-      {/* Escrow balances (informational only) */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="text-base flex items-center gap-2">
-            Escrow Balance Log
-            <Badge variant="secondary" className="text-xs">Informational only</Badge>
-          </CardTitle>
-          <Button variant="outline" size="sm" onClick={openAddEscrow}>
-            <Plus className="h-3.5 w-3.5 mr-1" /> Add
-          </Button>
-        </CardHeader>
-        <CardContent>
-          <p className="text-xs text-muted-foreground mb-3">
-            Escrow balance is NOT included in any equity calculation. Displayed for reference only.
+      {/* Danger Zone */}
+      <div className="rounded-xl border border-[var(--negative)]/30 bg-[var(--negative-soft)] p-6">
+        <div className="flex items-center gap-2 mb-4">
+          <AlertTriangle className="h-4 w-4 text-[var(--negative)]" />
+          <h3 className="text-sm font-semibold text-[var(--negative)]">Danger Zone</h3>
+        </div>
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-sm font-medium text-[var(--text-primary)]">Delete this property</p>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">Permanently deletes the property and all associated loan data.</p>
+          </div>
+          <Button variant="destructive" size="sm" onClick={() => setDeleteDialogOpen(true)}>Delete</Button>
+        </div>
+      </div>
+
+      {/* Delete confirmation dialog */}
+      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Delete property?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-[var(--text-secondary)]">
+            This will permanently delete <strong className="text-[var(--text-primary)]">{property.name}</strong> and all associated loan data. This cannot be undone.
           </p>
-          {escrow.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No escrow balance snapshots.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Year</TableHead>
-                  <TableHead className="text-right">Closing Balance</TableHead>
-                  <TableHead className="w-12" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {escrow.map((e) => (
-                  <TableRow key={e.id}>
-                    <TableCell>{e.year}</TableCell>
-                    <TableCell className="text-right">{formatUSD(e.closing_balance)}</TableCell>
-                    <TableCell>
-                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditEscrow(e)}>
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Valuation dialog */}
-      <Dialog open={valDialogOpen} onOpenChange={setValDialogOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{editingVal ? 'Edit Valuation' : 'Add Valuation'}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            <Field label="Year">
-              <Input type="number" value={valForm.year} onChange={(e) => setValForm((f) => ({ ...f, year: e.target.value }))} placeholder={String(new Date().getFullYear())} />
-            </Field>
-            <Field label="Estimated Value">
-              <Input type="number" value={valForm.estimated_value} onChange={(e) => setValForm((f) => ({ ...f, estimated_value: e.target.value }))} />
-            </Field>
-            <Field label="Source">
-              <Input value={valForm.source} onChange={(e) => setValForm((f) => ({ ...f, source: e.target.value }))} placeholder="Zillow, Appraisal, etc." />
-            </Field>
-          </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setValDialogOpen(false)}>Cancel</Button>
-            <Button onClick={saveValuation}>Save</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Escrow dialog */}
-      <Dialog open={escrowDialogOpen} onOpenChange={setEscrowDialogOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{editingEscrow ? 'Edit Escrow Balance' : 'Add Escrow Balance'}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            <Field label="Year">
-              <Input type="number" value={escrowForm.year} onChange={(e) => setEscrowForm((f) => ({ ...f, year: e.target.value }))} />
-            </Field>
-            <Field label="Closing Balance">
-              <Input type="number" value={escrowForm.closing_balance} onChange={(e) => setEscrowForm((f) => ({ ...f, closing_balance: e.target.value }))} />
-            </Field>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEscrowDialogOpen(false)}>Cancel</Button>
-            <Button onClick={saveEscrow}>Save</Button>
+            <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={deleteProperty} disabled={deleting}>
+              {deleting ? 'Deleting…' : 'Delete property'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -312,7 +265,7 @@ export function SettingsClient({ property: initialProperty, valuations: initialV
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <Label>{label}</Label>
+      <Label className="text-xs text-[var(--text-secondary)]">{label}</Label>
       {children}
     </div>
   )
@@ -321,8 +274,8 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function InfoItem({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="font-medium mt-0.5">{value}</p>
+      <p className="text-[11px] text-[var(--text-muted)] uppercase tracking-[0.06em]">{label}</p>
+      <p className="text-sm font-medium mt-0.5 text-[var(--text-primary)]">{value}</p>
     </div>
   )
 }
