@@ -5,17 +5,18 @@ import Link from 'next/link'
 import { usePathname, useSearchParams, useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
-  IconLayoutDashboard, IconArrowsExchange, IconSettings,
+  IconLayoutDashboard, IconArrowsExchange, IconSettings, IconCalculator,
   IconLogout, IconMenu2, IconX, IconBuildingEstate, IconChevronDown,
 } from '@tabler/icons-react'
 import { cn } from '@/lib/utils'
 import type { Property } from '@/lib/types'
 
 const NAV_ITEMS = [
-  { href: '/dashboard',    label: 'Dashboard',    icon: IconLayoutDashboard },
-  { href: '/transactions', label: 'Transactions', icon: IconArrowsExchange },
-  { href: '/settings',     label: 'Settings',     icon: IconSettings },
-]
+  { href: '/dashboard',    label: 'Dashboard',    icon: IconLayoutDashboard, dynamic: false },
+  { href: '/transactions', label: 'Transactions', icon: IconArrowsExchange,  dynamic: false },
+  { href: '/sell',         label: 'Sell Now',     icon: IconCalculator,      dynamic: true  },
+  { href: '/settings',     label: 'Settings',     icon: IconSettings,        dynamic: false },
+] as const
 
 interface ShellProps {
   properties: Property[]
@@ -81,12 +82,15 @@ function SidebarContent({
 
       {/* Nav items */}
       <nav className="flex-1 px-2 pt-2 space-y-0.5 overflow-y-auto">
-        {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+        {NAV_ITEMS.map(({ href, label, icon: Icon, dynamic }) => {
           const active = pathname.startsWith(href)
+          const linkHref = dynamic && currentProperty
+            ? `/sell/${currentProperty.id}?propertyId=${currentProperty.id}`
+            : propertyLink(href)
           return (
             <Link
               key={href}
-              href={propertyLink(href)}
+              href={linkHref}
               onClick={() => onClose?.()}
               className={cn(
                 'flex items-center gap-[10px] px-3 py-[9px] rounded-lg text-[14px] transition-all duration-150',
@@ -119,6 +123,7 @@ function SidebarContent({
 function usePageTitle(pathname: string): string {
   if (pathname.startsWith('/dashboard'))    return 'Dashboard'
   if (pathname.startsWith('/transactions')) return 'Transactions'
+  if (pathname.startsWith('/sell'))         return 'Sell Now'
   if (pathname.startsWith('/settings'))     return 'Settings'
   return 'Property Tracker'
 }
@@ -166,7 +171,7 @@ function AppShellInner({ properties, children }: ShellProps) {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[var(--bg-base)]">
+    <div className="flex h-screen overflow-hidden bg-[var(--bg-base)] print:h-auto print:overflow-visible print:block">
 
       {/* ── Desktop sidebar (lg+) ─────────────────────────────────────── */}
       <aside className="hidden lg:flex print:hidden flex-col w-[220px] shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border)] h-screen">
@@ -174,7 +179,7 @@ function AppShellInner({ properties, children }: ShellProps) {
       </aside>
 
       {/* ── Content column ────────────────────────────────────────────── */}
-      <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
+      <div className="flex flex-col flex-1 min-w-0 overflow-hidden print:overflow-visible">
 
         {/* Top bar (hidden on lg+) */}
         <header className="lg:hidden relative flex items-center justify-between px-4 h-14 bg-[var(--bg-surface)] border-b border-[var(--border)] shrink-0 z-30">
@@ -223,7 +228,7 @@ function AppShellInner({ properties, children }: ShellProps) {
         </header>
 
         {/* Main content — bottom padding for mobile nav */}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden pb-[72px] md:pb-0">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden pb-[72px] md:pb-0 print:overflow-visible">
           {children}
         </main>
 
@@ -232,12 +237,15 @@ function AppShellInner({ properties, children }: ShellProps) {
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 flex bg-[var(--bg-surface)] border-t border-[var(--border)]"
           style={{ height: 'calc(60px + env(safe-area-inset-bottom, 0px))', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
         >
-          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+          {NAV_ITEMS.map(({ href, label, icon: Icon, dynamic }) => {
             const active = pathname.startsWith(href)
+            const linkHref = dynamic && currentProperty
+              ? `/sell/${currentProperty.id}?propertyId=${currentProperty.id}`
+              : propertyLink(href)
             return (
               <Link
                 key={href}
-                href={propertyLink(href)}
+                href={linkHref}
                 className={cn(
                   'flex flex-col items-center justify-center gap-1 flex-1 transition-colors duration-150',
                   active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'

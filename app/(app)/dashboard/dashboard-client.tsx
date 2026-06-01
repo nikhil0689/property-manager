@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { IconPlus, IconCalculator } from '@tabler/icons-react'
+import { IconPlus } from '@tabler/icons-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
@@ -188,13 +188,6 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
           <p className="text-sm text-[var(--text-secondary)] lg:hidden">{property.address}</p>
         )}
         <div className="flex items-center gap-3 shrink-0">
-          <Link
-            href={`/sell/${property.id}?propertyId=${property.id}`}
-            className="flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] border border-[var(--accent-border)] rounded-lg px-3 py-1.5 hover:bg-[var(--accent-soft)] transition-all duration-150"
-          >
-            <IconCalculator size={13} />
-            Sell Now
-          </Link>
           <Link
             href={`/settings?propertyId=${property.id}`}
             className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors mt-0.5"
@@ -482,6 +475,16 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
         </Card>
       )}
 
+      {/* Value Projection card */}
+      {equity && (
+        <ValueProjectionCard
+          currentValue={effectivePropertyValue}
+          currentLoanBalance={equity.currentLoanBalance}
+          usingCustomValue={!!customValue}
+          customValueSource={customValue?.source}
+        />
+      )}
+
       {/* Link to year summary */}
       <div className="text-center">
         <Link
@@ -631,6 +634,121 @@ function MetricCard({
       </p>
       {sub && <p className="text-[11px] text-[var(--text-secondary)] leading-tight">{sub}</p>}
     </div>
+  )
+}
+
+const PROJ_YEARS = Array.from({ length: 11 }, (_, i) => new Date().getFullYear() + i)
+const SCENARIOS = [
+  { key: 'bear', label: 'Bear', rate: 1.5, color: 'var(--negative)', dotColor: '#E05C4B' },
+  { key: 'base', label: 'Base', rate: 3.0, color: 'var(--neutral)', dotColor: '#8B9BB4' },
+  { key: 'bull', label: 'Bull', rate: 5.0, color: 'var(--positive)', dotColor: '#4CAF7D' },
+] as const
+
+function ValueProjectionCard({
+  currentValue,
+  currentLoanBalance,
+  usingCustomValue,
+  customValueSource,
+}: {
+  currentValue: number
+  currentLoanBalance: number
+  usingCustomValue: boolean
+  customValueSource?: string
+}) {
+  const thisYear = new Date().getFullYear()
+  const [selectedYear, setSelectedYear] = useState(thisYear)
+
+  function projValue(rate: number, year: number): number {
+    const n = year - thisYear
+    return currentValue * Math.pow(1 + rate / 100, n)
+  }
+
+  const baseRow = SCENARIOS[1]
+  const baseEquity = projValue(baseRow.rate, selectedYear) - currentLoanBalance
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-sm md:text-base text-[var(--text-primary)]">Estimated Value</CardTitle>
+        <p className="text-xs text-[var(--text-secondary)] mt-0.5">Appreciation scenarios from current estimated value</p>
+      </CardHeader>
+      <CardContent>
+        {/* Source badge */}
+        <p className="text-[11px] text-[var(--text-muted)] mb-4">
+          {usingCustomValue
+            ? `Starting from ${formatUSD(currentValue)} (your ${customValueSource ?? 'entered'} valuation)`
+            : `Starting from ${formatUSD(currentValue)} (purchase price — add current value via "Update →" for accuracy)`}
+        </p>
+
+        {/* Year selector */}
+        <div className="flex flex-wrap gap-1.5 mb-5">
+          {PROJ_YEARS.map((y) => (
+            <button
+              key={y}
+              onClick={() => setSelectedYear(y)}
+              className={cn(
+                'px-3 py-1 rounded-full text-[12px] font-medium transition-all duration-150 border',
+                selectedYear === y
+                  ? 'bg-[var(--accent)] text-[#0F0E0D] border-transparent'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border)] hover:border-[var(--accent)]/40'
+              )}
+            >
+              {y}
+            </button>
+          ))}
+        </div>
+
+        {/* Scenario rows */}
+        <div className="space-y-2">
+          {SCENARIOS.map(({ key, label, rate, color, dotColor }) => {
+            const projected = projValue(rate, selectedYear)
+            const gain = projected - currentValue
+            const gainPct = currentValue > 0 ? (gain / currentValue) * 100 : 0
+            const isFeatured = key === 'base'
+            return (
+              <div
+                key={key}
+                className={cn(
+                  'flex items-center justify-between rounded-lg px-4 py-3 border transition-all',
+                  isFeatured
+                    ? 'border-[var(--border)] bg-[var(--bg-elevated)]'
+                    : 'border-[var(--border-subtle)] bg-transparent'
+                )}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: dotColor }} />
+                  <span className="text-[13px] font-medium text-[var(--text-secondary)]">{label}</span>
+                  <span className="text-[11px] text-[var(--text-muted)]">{rate}%/yr</span>
+                  {isFeatured && <span className="text-[10px] font-semibold tracking-wide uppercase text-[var(--accent)] border border-[var(--accent-border)] rounded px-1.5 py-0.5">Base</span>}
+                </div>
+                <div className="text-right">
+                  <p className="text-[15px] font-semibold tabular-nums" style={{ color }}>
+                    {formatUSD(Math.round(projected))}
+                  </p>
+                  <p className="text-[11px] tabular-nums" style={{ color, opacity: 0.75 }}>
+                    {gain >= 0 ? '+' : ''}{gainPct.toFixed(1)}% · {gain >= 0 ? '+' : ''}{formatUSD(Math.round(gain))}
+                  </p>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {/* Base scenario equity */}
+        <div className="mt-4 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-4 py-3 flex justify-between items-baseline">
+          <span className="text-[13px] text-[var(--text-secondary)]">Equity in base scenario ({selectedYear})</span>
+          <span className={cn(
+            'text-[15px] font-bold tabular-nums',
+            baseEquity >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]'
+          )}>
+            {formatUSD(Math.round(baseEquity))}
+          </span>
+        </div>
+        <p className="text-[11px] text-[var(--text-muted)] mt-3 leading-relaxed">
+          Market estimates only. Actual value may vary significantly.
+        </p>
+      </CardContent>
+    </Card>
   )
 }
 

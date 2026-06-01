@@ -1909,6 +1909,7 @@ function FutureSaleProjections({
   const [expandedYear, setExpandedYear] = useState<number | null>(null)
   const [showOppCost, setShowOppCost] = useState(false)
   const [vooRate, setVooRate] = useState(7)
+  const [projMode, setProjMode] = useState<'manual' | 'scenario'>('manual')
   const currentYear = new Date().getFullYear()
   const projYears = React.useMemo(
     () => Array.from({ length: 10 }, (_, i) => currentYear + 1 + i),
@@ -2022,35 +2023,71 @@ function FutureSaleProjections({
     <div className="mt-10 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-6 py-6 print:hidden">
 
       {/* Header */}
-      <div className="flex items-start justify-between mb-1">
+      <div className="flex items-start justify-between mb-4">
         <div>
           <p className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-1">
             What If I Sell Later?
           </p>
           <p className="text-[13px] text-[var(--text-secondary)] max-w-[460px]">
-            Enter your estimated sale price for future years to see projected outcomes.
+            Project future outcomes using your own prices or market appreciation scenarios.
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0 ml-4">
-          {anyEntered && (
-            <button
-              onClick={() => onCopyProj(generateProjCopyText())}
-              className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-transparent px-3 py-1.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition-colors"
-            >
-              <IconClipboard size={13} style={{ color: 'var(--accent)' }} />
-              Copy
-            </button>
-          )}
-          {results.salePrice > 0 && (
-            <button
-              onClick={fillFromCurrent}
-              className="text-[12px] text-[var(--accent)] border border-[var(--accent-border)] bg-[var(--accent-soft)] rounded-lg px-3 py-1.5 hover:opacity-80 transition-opacity"
-            >
-              Fill from current
-            </button>
-          )}
-        </div>
+        {projMode === 'manual' && (
+          <div className="flex items-center gap-2 shrink-0 ml-4">
+            {anyEntered && (
+              <button
+                onClick={() => onCopyProj(generateProjCopyText())}
+                className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-transparent px-3 py-1.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition-colors"
+              >
+                <IconClipboard size={13} style={{ color: 'var(--accent)' }} />
+                Copy
+              </button>
+            )}
+            {results.salePrice > 0 && (
+              <button
+                onClick={fillFromCurrent}
+                className="text-[12px] text-[var(--accent)] border border-[var(--accent-border)] bg-[var(--accent-soft)] rounded-lg px-3 py-1.5 hover:opacity-80 transition-opacity"
+              >
+                Fill from current
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Mode toggle */}
+      <div className="flex rounded-lg bg-[var(--bg-elevated)] p-1 gap-1 mb-5">
+        {(['manual', 'scenario'] as const).map((mode) => (
+          <button
+            key={mode}
+            onClick={() => setProjMode(mode)}
+            className={cn(
+              'flex-1 py-2 rounded-md text-[13px] font-medium transition-all duration-150',
+              projMode === mode
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            {mode === 'manual' ? 'Enter my own prices' : 'Use market scenarios'}
+          </button>
+        ))}
+      </div>
+
+      {/* Market scenarios mode */}
+      {projMode === 'scenario' && (
+        <MarketScenarioProjections
+          form={form}
+          taxState={taxState}
+          property={property}
+          capitalImprovements={capitalImprovements}
+          mortgage={mortgage}
+          totalInvested={results.totalInvested}
+          currentLoanBalance={currentLoanBalance}
+        />
+      )}
+
+      {/* Manual mode */}
+      {projMode === 'manual' && (<>
 
       {/* Price entry table */}
       <div className="mt-5 overflow-x-auto">
@@ -2502,6 +2539,325 @@ function FutureSaleProjections({
           Extra principal payments already made are not carried forward in these projections.
         </p>
       </div>
+      </>)}
+    </div>
+  )
+}
+
+// ── Market scenario projections ───────────────────────────────────────────────
+
+interface ScenarioRow {
+  year: number
+  price: number
+  loanBalance: number
+  netBeforeTax: number
+  totalTax: number
+  netAfterTax: number
+  profit: number
+}
+
+interface ScenarioSet {
+  label: string
+  rate: number
+  rows: ScenarioRow[]
+}
+
+function computeScenarioRows(
+  rate: number,
+  startingValue: number,
+  thisYear: number,
+  form: FormState,
+  taxState: TaxState,
+  property: Property,
+  capitalImprovements: number,
+  mortgage: Mortgage | null,
+  totalInvested: number,
+): ScenarioRow[] {
+  const projYears = Array.from({ length: 11 }, (_, i) => thisYear + i)
+  return projYears.map((year) => {
+    const n = year - thisYear
+    const price = Math.round(startingValue * Math.pow(1 + rate / 100, n))
+    const py = computeProjectionYear(
+      year, price, form, taxState, 0, 0,
+      property, capitalImprovements, mortgage, totalInvested, thisYear, 0,
+    )
+    return {
+      year,
+      price,
+      loanBalance: py.loanBalance,
+      netBeforeTax: py.netBeforeTax,
+      totalTax: py.totalTax,
+      netAfterTax: py.netAfterTax,
+      profit: py.saleGain,
+    }
+  })
+}
+
+function RateSliderInput({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <label className="text-[12px] font-medium text-[var(--text-secondary)]">{label}</label>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="number"
+            min={0} max={15} step={0.5}
+            value={value}
+            onChange={(e) => onChange(Math.min(15, Math.max(0, parseFloat(e.target.value) || 0)))}
+            className="w-16 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[12px] text-center text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-all"
+          />
+          <span className="text-[11px] text-[var(--text-muted)]">%/yr</span>
+        </div>
+      </div>
+      <input
+        type="range"
+        min={0} max={15} step={0.5}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="w-full h-1.5 rounded-full appearance-none bg-[var(--bg-elevated)] accent-[var(--accent)] cursor-pointer"
+      />
+    </div>
+  )
+}
+
+function MarketScenarioProjections({
+  form, taxState, property, capitalImprovements, mortgage, totalInvested, currentLoanBalance,
+}: {
+  form: FormState
+  taxState: TaxState
+  property: Property
+  capitalImprovements: number
+  mortgage: Mortgage | null
+  totalInvested: number
+  currentLoanBalance: number
+}) {
+  const thisYear = new Date().getFullYear()
+  const [bearRate, setBearRate] = useState(1.5)
+  const [baseRate, setBaseRate] = useState(3.0)
+  const [bullRate, setBullRate] = useState(5.0)
+  const [startingValue, setStartingValue] = useState(() => Math.round(currentLoanBalance * 1.4))
+  const [startingInput, setStartingInput] = useState('')
+  const [activeTab, setActiveTab] = useState<'bear' | 'base' | 'bull'>('base')
+  const [compareYear, setCompareYear] = useState(thisYear + 4)
+
+  const SCENARIO_DEFS = [
+    { key: 'bear' as const, label: 'Bear', rate: bearRate, color: 'var(--negative)', dotColor: '#E05C4B' },
+    { key: 'base' as const, label: 'Base ★', rate: baseRate, color: 'var(--neutral)', dotColor: '#8B9BB4' },
+    { key: 'bull' as const, label: 'Bull', rate: bullRate, color: 'var(--positive)', dotColor: '#4CAF7D' },
+  ] as const
+
+  const scenarios: ScenarioSet[] = React.useMemo(() => {
+    return SCENARIO_DEFS.map(({ label, rate }) => ({
+      label,
+      rate,
+      rows: computeScenarioRows(rate, startingValue, thisYear, form, taxState, property, capitalImprovements, mortgage, totalInvested),
+    }))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bearRate, baseRate, bullRate, startingValue, form, taxState, property, capitalImprovements, mortgage, totalInvested, thisYear])
+
+  const activeScenario = scenarios.find((s, i) => (['bear', 'base', 'bull'] as const)[i] === activeTab) ?? scenarios[1]
+  const firstProfit = activeScenario.rows.find((r) => r.profit > 0) ?? null
+  const first50k = activeScenario.rows.find((r) => r.profit >= 50000) ?? null
+
+  const compareRowByScenario = scenarios.map((s) => s.rows.find((r) => r.year === compareYear))
+  const bearRow = compareRowByScenario[0]
+  const bullRow = compareRowByScenario[2]
+  const bearBullDiff = (bullRow && bearRow) ? bullRow.netAfterTax - bearRow.netAfterTax : null
+
+  return (
+    <div className="space-y-5">
+      {/* Inputs */}
+      <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-5 py-4 space-y-4">
+        <p className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Appreciation Rates</p>
+        <RateSliderInput label="Bear" value={bearRate} onChange={setBearRate} />
+        <RateSliderInput label="Base" value={baseRate} onChange={setBaseRate} />
+        <RateSliderInput label="Bull" value={bullRate} onChange={setBullRate} />
+
+        <div>
+          <p className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-2">Current Estimated Value</p>
+          <div className="relative">
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-[13px]">$</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={startingInput || startingValue.toLocaleString('en-US')}
+              onChange={(e) => {
+                setStartingInput(e.target.value)
+                const v = parseFloat(e.target.value.replace(/[^0-9.]/g, ''))
+                if (v > 0) setStartingValue(v)
+              }}
+              onBlur={() => setStartingInput('')}
+              className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg pl-7 pr-3 py-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] focus:shadow-[0_0_0_3px_rgba(232,168,48,0.15)] transition-all"
+            />
+          </div>
+          <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
+            Used as starting point for all appreciation calculations
+          </p>
+        </div>
+      </div>
+
+      {/* Scenario tabs */}
+      <div>
+        <div className="flex rounded-lg bg-[var(--bg-elevated)] p-1 gap-1 mb-4">
+          {(['bear', 'base', 'bull'] as const).map((key, i) => {
+            const def = SCENARIO_DEFS[i]
+            return (
+              <button
+                key={key}
+                onClick={() => setActiveTab(key)}
+                className={cn(
+                  'flex-1 py-2 rounded-md text-[13px] font-medium transition-all duration-150 flex items-center justify-center gap-1.5',
+                  activeTab === key
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: def.dotColor }} />
+                {def.label}
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Active scenario table */}
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-[12px]">
+            <thead>
+              <tr className="border-b border-[var(--border)]">
+                <th className="text-left pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Year</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Est. Value</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Loan</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Tax</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">After Tax</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Profit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeScenario.rows.map((r) => {
+                const isFirstProfit = firstProfit?.year === r.year
+                const isFirst50k = first50k?.year === r.year
+                return (
+                  <tr
+                    key={r.year}
+                    className={cn(
+                      'border-b border-[var(--border-subtle)] transition-colors',
+                      isFirst50k ? 'bg-[var(--accent-soft)]' : isFirstProfit ? 'bg-[var(--positive-soft)]' : '',
+                    )}
+                  >
+                    <td className="py-2.5 pr-3">
+                      <span className={cn(
+                        'font-medium text-[13px]',
+                        isFirst50k ? 'text-[var(--accent)]' : isFirstProfit ? 'text-[var(--positive)]' : 'text-[var(--text-secondary)]'
+                      )}>{r.year}</span>
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--text-primary)]">{formatUSD(r.price)}</td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--text-secondary)]">−{formatUSD(r.loanBalance)}</td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--negative)]">
+                      {r.totalTax > 0 ? `−${formatUSD(r.totalTax)}` : <span className="text-[var(--text-muted)]">$0</span>}
+                    </td>
+                    <td className={cn('py-2.5 pr-3 text-right tabular-nums font-medium', r.netAfterTax >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                      {formatUSD(r.netAfterTax)}
+                    </td>
+                    <td className={cn('py-2.5 text-right tabular-nums font-semibold', r.profit >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                      {r.profit >= 0 ? '+' : ''}{formatUSD(r.profit)}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Milestone callouts */}
+        <div className="mt-4 space-y-2">
+          {firstProfit && (
+            <div className="rounded-lg border border-[var(--positive)]/30 bg-[var(--positive-soft)] px-4 py-3">
+              <p className="text-[12px] font-semibold text-[var(--positive)]">
+                First profitable year ({activeTab}): {firstProfit.year} — {formatUSD(firstProfit.profit)} profit at {formatUSD(firstProfit.price)}
+              </p>
+            </div>
+          )}
+          {first50k && (
+            <div className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-3">
+              <p className="text-[12px] font-semibold text-[var(--accent)]">
+                First $50K profit year ({activeTab}): {first50k.year} — {formatUSD(first50k.profit)} profit at {formatUSD(first50k.price)}
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Side-by-side comparison for a selected year */}
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-5 py-4">
+        <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <p className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">
+            If selling in {compareYear}
+          </p>
+          <div className="flex gap-1.5 flex-wrap">
+            {Array.from({ length: 11 }, (_, i) => thisYear + i).map((y) => (
+              <button
+                key={y}
+                onClick={() => setCompareYear(y)}
+                className={cn(
+                  'px-2.5 py-1 rounded text-[11px] font-medium transition-all duration-150 border',
+                  compareYear === y
+                    ? 'bg-[var(--accent)] text-[#0F0E0D] border-transparent'
+                    : 'bg-transparent text-[var(--text-muted)] border-[var(--border)] hover:border-[var(--accent)]/40'
+                )}
+              >
+                {y}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-[12px]">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)]">
+                <th className="text-left pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Scenario</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Price</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">After Tax</th>
+                <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Profit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {SCENARIO_DEFS.map(({ label, dotColor }, i) => {
+                const r = compareRowByScenario[i]
+                return (
+                  <tr key={label} className="border-b border-[var(--border-subtle)] last:border-0">
+                    <td className="py-2.5 pr-3">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: dotColor }} />
+                        <span className="text-[13px] font-medium text-[var(--text-secondary)]">{label}</span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--text-primary)]">
+                      {r ? formatUSD(r.price) : '—'}
+                    </td>
+                    <td className={cn('py-2.5 pr-3 text-right tabular-nums font-medium', r && r.netAfterTax >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                      {r ? formatUSD(r.netAfterTax) : '—'}
+                    </td>
+                    <td className={cn('py-2.5 text-right tabular-nums font-semibold', r && r.profit >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                      {r ? `${r.profit >= 0 ? '+' : ''}${formatUSD(r.profit)}` : '—'}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {bearBullDiff !== null && Math.abs(bearBullDiff) > 0 && (
+          <p className="text-[11px] text-[var(--text-muted)] mt-3 leading-snug">
+            {formatUSD(Math.abs(Math.round(bearBullDiff)))} more after tax in bull vs bear scenario in {compareYear}
+          </p>
+        )}
+      </div>
+
+      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+        ⚠ Projections use current selling costs and tax settings. Loan balances from amortization schedule (December of each year). Consult a CPA before selling.
+      </p>
     </div>
   )
 }
@@ -2802,7 +3158,7 @@ export function SellCalculator({
       </div>
 
       {/* Two-panel layout */}
-      <div className="flex flex-col lg:flex-row gap-8 items-start">
+      <div className="flex flex-col lg:flex-row gap-8 items-start print:block">
 
         {/* ── Left panel: inputs ────────────────────────────────────────── */}
         <div className="w-full lg:w-[420px] shrink-0 space-y-3 print:hidden">
@@ -3194,7 +3550,7 @@ export function SellCalculator({
         </div>
 
         {/* ── Right panel: report document ─────────────────────────────── */}
-        <div className="flex-1 w-full lg:sticky lg:top-6">
+        <div className="flex-1 w-full lg:sticky lg:top-6 print:static">
           {!hasPrice ? (
             <EmptyStatePanel />
           ) : (

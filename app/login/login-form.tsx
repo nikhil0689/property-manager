@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { IconLoader2 } from '@tabler/icons-react'
 
 export function LoginForm() {
   const [email, setEmail] = useState('')
@@ -92,7 +93,10 @@ export function LoginForm() {
         </CardContent>
         <CardFooter className="flex flex-col gap-3">
           <Button type="submit" className="w-full" disabled={loading}>
-            {loading ? 'Loading…' : mode === 'signin' ? 'Sign in' : 'Create account'}
+            {loading
+              ? <><IconLoader2 size={16} className="animate-spin mr-2" />{mode === 'signin' ? 'Signing in…' : 'Creating account…'}</>
+              : mode === 'signin' ? 'Sign in' : 'Create account'
+            }
           </Button>
           <button
             type="button"
