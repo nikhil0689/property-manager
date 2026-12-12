@@ -11,7 +11,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { AlertTriangle, CheckCircle2, Lock, Pencil, Trash2 } from 'lucide-react'
 import { Form1098Dialog } from '@/components/form-1098-dialog'
 import { QuickAddDialog } from '@/components/quick-add-dialog'
-import { getYearScheduleTotals } from '@/lib/amortization'
+import { scheduledYearFromBalance } from '@/lib/amortization'
+import { summarizeTransactions } from '@/lib/cashflow'
 import { CATEGORY_LABELS, KEY_CATEGORIES, type Transaction, type Mortgage, type YearlyMortgageSummary } from '@/lib/types'
 import { formatUSD, formatDateShort, currentYear } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -51,22 +52,25 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
   const purchaseYear  = new Date(property.purchase_date + 'T12:00:00').getFullYear()
   const isPartialYear = year === purchaseYear || year === currentYear()
 
-  const income   = sumByCategory(transactions, 'income')
   const expenses = sumByCategory(transactions, 'expense')
 
-  const totalIncome        = Object.values(income).reduce((s, v) => s + v, 0)
+  // Escrow refunds are listed but not counted as income (see lib/cashflow.ts)
+  const totalIncome        = summarizeTransactions(transactions).income
   const totalExpenses      = Object.values(expenses).reduce((s, v) => s + v, 0)
   const mortgagePI         = expenses['mortgage_pi'] ?? 0
   const extraPrincipal     = expenses['extra_principal'] ?? 0
   const capitalImprov      = expenses['capital_improvement'] ?? 0
   const totalOperatingExp  = totalExpenses - mortgagePI - extraPrincipal - capitalImprov
-  const operatingCF        = totalIncome - totalOperatingExp
+  const noi                = totalIncome - totalOperatingExp
   const netCF              = totalIncome - totalExpenses
 
   const categories = new Set<string>(transactions.map((t) => t.category))
   const missingKey  = (KEY_CATEGORIES as readonly string[]).filter((c) => !categories.has(c))
 
-  const scheduleTotals = mortgage ? getYearScheduleTotals(mortgage, year) : null
+  // What the required payments alone would do this year, starting from the 1098's beginning balance
+  const scheduleTotals = mortgage && mortgageSummary
+    ? scheduledYearFromBalance(mortgage, Number(mortgageSummary.beginning_balance), year)
+    : null
 
   // Transaction groups for display
   const rentalIncomeTransactions = transactions
@@ -223,7 +227,7 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
                       ))}
                     </>
                   )}
-                  <SubsectionLabel label="Escrow Refund" topPad={rentalIncomeTransactions.length > 0} />
+                  <SubsectionLabel label="Escrow Refund — not counted as income" topPad={rentalIncomeTransactions.length > 0} />
                   {escrowRefundTransactions.map((t) => (
                     <TxRow key={t.id} t={t} onEdit={() => setEditingTransaction(t)} onDelete={() => setDeleteTransaction(t)} />
                   ))}
@@ -307,7 +311,7 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
         <CardHeader><CardTitle className="text-sm md:text-base text-[var(--text-primary)]">Cash Flow</CardTitle></CardHeader>
         <CardContent>
           <div className="space-y-0">
-            <CashFlowRow label="Operating CF" value={operatingCF} sub="excl. mortgage, capex & extra principal" />
+            <CashFlowRow label="Net operating income" value={noi} sub="income − operating expenses, before any loan payment" />
             <CashFlowRow label="Net CF" value={netCF} sub="incl. all expenses" bold />
           </div>
         </CardContent>

@@ -9,7 +9,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Badge } from '@/components/ui/badge'
 import { QuickAddDialog, type QuickAddConfig } from '@/components/quick-add-dialog'
 import { computeCurrentEquity } from '@/lib/equity'
-import { getYearScheduleTotals } from '@/lib/amortization'
+import { getYearScheduleTotals, buildLoanInputs } from '@/lib/amortization'
+import { summarizeTransactions } from '@/lib/cashflow'
+import { createClient } from '@/lib/supabase/client'
 import { formatUSD, MONTHS, currentYear } from '@/lib/format'
 import { KEY_CATEGORIES, type Transaction, type YearStatus, type YearlyMortgageSummary } from '@/lib/types'
 import type { Property, Mortgage } from '@/lib/types'
@@ -23,8 +25,9 @@ interface Props {
   yearStatuses: Record<number, YearStatus>
   year: number
   years: number[]
-  latestSummary: YearlyMortgageSummary | null
   yearlySummaries: YearlyMortgageSummary[]
+  // Extra principal from every year, so the loan balance follows what was actually paid
+  extraPrincipalTxns: Pick<Transaction, 'category' | 'amount' | 'year' | 'month'>[]
 }
 
 interface CustomValue {
@@ -43,13 +46,23 @@ function isMonthLockedForIncome(year: number, month: number, purchaseDate: strin
   return false
 }
 
-export function DashboardClient({ properties, property, mortgage, transactions, yearStatuses, year, years, latestSummary, yearlySummaries }: Props) {
+export function DashboardClient({ properties, property, mortgage, transactions, yearStatuses, year, years, yearlySummaries, extraPrincipalTxns }: Props) {
   const router = useRouter()
-  const equity = mortgage ? computeCurrentEquity(property, mortgage, latestSummary) : null
+  const loanInputs = buildLoanInputs(mortgage, extraPrincipalTxns, yearlySummaries)
+  const equity = mortgage ? computeCurrentEquity(property, mortgage, loanInputs) : null
 
   const [quickAddOpen, setQuickAddOpen]     = useState(false)
   const [quickAddConfig, setQuickAddConfig] = useState<QuickAddConfig>({})
-  const [customValue, setCustomValue]       = useState<CustomValue | null>(null)
+  const [customValue, setCustomValue]       = useState<CustomValue | null>(() =>
+    Number(property.current_value) > 0
+      ? {
+          value: Number(property.current_value),
+          source: property.current_value_source ?? 'Estimate',
+          date: (property.current_value_date ?? '').slice(0, 7),
+        }
+      : null
+  )
+  const [valueError, setValueError]         = useState<string | null>(null)
   const [valueModalOpen, setValueModalOpen] = useState(false)
   const [valueInput, setValueInput]         = useState('')
   const [valueSource, setValueSource]       = useState('Zillow')
@@ -62,16 +75,14 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
 
   // ── Cash flow calculations ──────────────────────────────────────────────────
 
-  const totalIncome     = transactions.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-  const rentalIncome    = transactions.filter((t) => t.category === 'rental_income').reduce((s, t) => s + t.amount, 0)
-  const escrowRefundYTD = transactions.filter((t) => t.category === 'escrow_refund').reduce((s, t) => s + t.amount, 0)
-  const totalExpenses   = transactions.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
-  const mortgagePI      = transactions.filter((t) => t.category === 'mortgage_pi').reduce((s, t) => s + t.amount, 0)
-  const extraPrincipal  = transactions.filter((t) => t.category === 'extra_principal').reduce((s, t) => s + t.amount, 0)
-  const capitalImprov   = transactions.filter((t) => t.category === 'capital_improvement').reduce((s, t) => s + t.amount, 0)
-
-  // Operating expenses = all expenses excl. mortgage P&I, extra principal, capital improvement
-  const operatingExpenses = totalExpenses - mortgagePI - extraPrincipal - capitalImprov
+  // Escrow refunds are not income: the app records what escrow paid out, not
+  // what went into it, so the refund was never counted as spent. See lib/cashflow.ts.
+  const cf              = summarizeTransactions(transactions)
+  const totalIncome     = cf.income
+  const rentalIncome    = cf.rentalIncome
+  const escrowRefundYTD = cf.escrowRefund
+  const totalExpenses   = transactions.filter((t) => t.type === 'expense').reduce((s, t) => s + Number(t.amount), 0)
+  const operatingExpenses = cf.operatingExpenses
 
   // Interest for selected year: prefer 1098 verified, fall back to amortization schedule
   const yearSummary = yearlySummaries.find((s) => s.year === year) ?? null
@@ -83,7 +94,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
   } else if (mortgage) {
     const now = new Date()
     const upToMonth = year === now.getFullYear() ? now.getMonth() + 1 : undefined
-    interestPaid = getYearScheduleTotals(mortgage, year, upToMonth).interest
+    interestPaid = getYearScheduleTotals(mortgage, year, upToMonth, loanInputs).interest
     interestSource = 'estimated'
   }
 
@@ -95,7 +106,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
   // ── Property value & equity ─────────────────────────────────────────────────
 
   const effectivePropertyValue = customValue?.value ?? equity?.currentPropertyValue ?? property.purchase_price
-  const appreciation = customValue ? (customValue.value - property.purchase_price) : null
+  const appreciation = customValue ? (customValue.value - Number(property.purchase_price)) : null
   const effectiveEquityTotal = equity ? (effectivePropertyValue - equity.currentLoanBalance) : null
 
   // ── Data quality ────────────────────────────────────────────────────────────
@@ -124,9 +135,12 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
 
   const maxBar = Math.max(totalIncome, totalExpenses, 1)
 
-  const loanBalanceSub = equity?.verifiedYear
-    ? `Verified · ${equity.verifiedYear} 1098`
-    : 'Estimated · based on schedule'
+  const loanBalanceSub = !equity ? ''
+    : equity.balanceSource === 'statement'
+      ? 'From your statement balance + schedule'
+      : equity.balanceSource === '1098'
+        ? `From your ${equity.balanceSourceYear} 1098 + schedule`
+        : 'Estimated · schedule + extra principal'
 
   // Metric card subs
   const operatingCFSub = interestSource === 'verified'
@@ -141,18 +155,37 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
     ? `${customValue.source} est. · ${customValue.date}`
     : 'Add current value for full accuracy'
 
-  // Value modal handlers
-  function handleValueSave() {
-    const v = parseFloat(valueInput.replace(/[^0-9.]/g, ''))
-    if (!v || v <= 0) return
-    setCustomValue({ value: v, source: valueSource, date: valueDate })
-    setValueModalOpen(false)
-    setValueInput('')
+  // Value modal handlers — the value is saved on the property so it sticks
+  async function saveValue(next: CustomValue | null) {
+    setValueError(null)
+    const { error } = await createClient()
+      .from('properties')
+      .update({
+        current_value:        next?.value ?? null,
+        current_value_source: next?.source ?? null,
+        current_value_date:   next?.date ? `${next.date}-01` : null,
+      })
+      .eq('id', property.id)
+    if (error) {
+      setValueError('Could not save the value. Try again.')
+      return false
+    }
+    setCustomValue(next)
+    router.refresh()
+    return true
   }
 
-  function handleValueClear() {
-    setCustomValue(null)
-    setValueModalOpen(false)
+  async function handleValueSave() {
+    const v = parseFloat(valueInput.replace(/[^0-9.]/g, ''))
+    if (!v || v <= 0) return
+    if (await saveValue({ value: v, source: valueSource, date: valueDate })) {
+      setValueModalOpen(false)
+      setValueInput('')
+    }
+  }
+
+  async function handleValueClear() {
+    if (await saveValue(null)) setValueModalOpen(false)
   }
 
   return (
@@ -457,7 +490,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
               <Row label="Principal paid" value={formatUSD(equity.principalPaid)} />
               <Row
                 label="Appreciation"
-                value={appreciation !== null ? `+${formatUSD(appreciation)}` : '—'}
+                value={appreciation !== null ? `${appreciation >= 0 ? '+' : ''}${formatUSD(appreciation)}` : '—'}
                 muted={appreciation === null}
               />
               <div className="border-t border-[var(--border)]" />
@@ -581,6 +614,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
               </div>
             </div>
 
+            {valueError && <p className="text-[12px] text-[var(--negative)] mt-4">{valueError}</p>}
             <div className="flex gap-2 mt-6">
               <button
                 onClick={handleValueSave}

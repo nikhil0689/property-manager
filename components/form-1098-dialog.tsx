@@ -8,8 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AlertTriangle, CheckCircle2, Trash2 } from 'lucide-react'
-import { getYearScheduleTotals } from '@/lib/amortization'
-import { formatUSD, currentYear } from '@/lib/format'
+import { scheduledPrincipalFromBalance } from '@/lib/amortization'
+import { formatUSD } from '@/lib/format'
 import type { Mortgage, YearlyMortgageSummary, Transaction } from '@/lib/types'
 
 interface Props {
@@ -226,8 +226,11 @@ export function Form1098Dialog({
         if (err) throw err
       }
 
-      // Compute extra principal
-      const { principal: scheduledPrincipal } = getYearScheduleTotals(mortgage, year)
+      // Extra principal = principal paid − what the required payments alone would have paid,
+      // starting from this 1098's own beginning balance. Starting from the original
+      // schedule would report phantom extra principal in every year after a prepayment,
+      // because a lower balance means more of each payment goes to principal.
+      const scheduledPrincipal = scheduledPrincipalFromBalance(mortgage, beginBalance, year)
       const extraPrincipal = principalPaid - scheduledPrincipal
 
       const manualExtras = yearTransactions.filter(
@@ -238,7 +241,9 @@ export function Form1098Dialog({
 
       let extraPrincipalStatus: ExtraPrincipalStatus = 'none'
 
-      if (year === currentYear() && manualExtras.length > 0) {
+      // Any year with extra principal already entered by hand is reconciled, never
+      // added again — otherwise the same payment would be counted twice.
+      if (manualExtras.length > 0) {
         const diff = Math.abs(manualExtraTotal - extraPrincipal)
         extraPrincipalStatus = diff <= 50 ? 'reconciled' : 'mismatch'
       } else if (extraPrincipal > 50) {
@@ -372,7 +377,7 @@ export function Form1098Dialog({
               {/* Escrow refund income auto-created */}
               {numVal(form.escrow_refund) > 0 && !postSave.escrowRefundDuplicate && (
                 <div className="rounded-lg bg-[var(--positive-soft)] border border-[var(--positive)]/30 px-3 py-2.5 text-sm text-[var(--positive)]">
-                  An escrow refund of <strong>{formatUSD(numVal(form.escrow_refund))}</strong> has been recorded as income for {year}.
+                  An escrow refund of <strong>{formatUSD(numVal(form.escrow_refund))}</strong> has been recorded for {year}. It&apos;s listed for reference and not counted as income.
                 </div>
               )}
 
@@ -443,7 +448,7 @@ export function Form1098Dialog({
                   </div>
                   <div className="px-3 pb-3 space-y-2">
                     <div className="flex justify-between text-sm border-t border-[var(--accent-border)] pt-2">
-                      <span className="text-[var(--text-secondary)]">Manual entries (tracked mid-year)</span>
+                      <span className="text-[var(--text-secondary)]">Extra principal you entered</span>
                       <span className="font-medium text-[var(--text-primary)]">{formatUSD(postSave.manualExtraTotal)}</span>
                     </div>
                     <div className="flex justify-between text-sm">
