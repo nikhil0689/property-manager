@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { usePathname, useSearchParams, useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
-  IconLayoutDashboard, IconArrowsExchange, IconSettings, IconCalculator,
+  IconLayoutDashboard, IconArrowsExchange, IconSettings, IconCalculator, IconReportAnalytics,
   IconLogout, IconMenu2, IconX, IconBuildingEstate, IconChevronDown,
 } from '@tabler/icons-react'
 import { cn } from '@/lib/utils'
@@ -14,6 +14,7 @@ import type { Property } from '@/lib/types'
 const NAV_ITEMS = [
   { href: '/dashboard',    label: 'Dashboard',    icon: IconLayoutDashboard, dynamic: false },
   { href: '/transactions', label: 'Transactions', icon: IconArrowsExchange,  dynamic: false },
+  { href: '/report',       label: 'Report',       icon: IconReportAnalytics, dynamic: false },
   { href: '/sell',         label: 'Sell Now',     icon: IconCalculator,      dynamic: true  },
   { href: '/settings',     label: 'Settings',     icon: IconSettings,        dynamic: false },
 ] as const

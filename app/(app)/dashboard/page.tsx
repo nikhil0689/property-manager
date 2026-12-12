@@ -49,7 +49,7 @@ export default async function DashboardPage({
       .eq('year', year),
     supabase
       .from('transactions')
-      .select('year, category, auto_generated, entry_style')
+      .select('year, month, category, amount, auto_generated, entry_style')
       .eq('property_id', property.id),
     supabase
       .from('yearly_mortgage_summaries')
@@ -59,13 +59,13 @@ export default async function DashboardPage({
   ])
 
   const yearlySummaries = (summaryResult.data ?? []) as YearlyMortgageSummary[]
-  const latestSummary = (yearlySummaries[0] ?? null) as YearlyMortgageSummary | null
 
   const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
   const years: number[] = []
   for (let y = purchaseYear; y <= currentYear(); y++) years.push(y)
 
-  const allAsTransactions = (allTxnResult.data ?? []) as Pick<Transaction, 'year' | 'category' | 'auto_generated' | 'entry_style'>[]
+  const allAsTransactions = (allTxnResult.data ?? []) as Pick<Transaction, 'year' | 'month' | 'category' | 'amount' | 'auto_generated' | 'entry_style'>[]
+  const extraPrincipalTxns = allAsTransactions.filter((t) => t.category === 'extra_principal')
   const yearStatuses: Record<number, YearStatus> = {}
   for (const y of years) {
     yearStatuses[y] = getYearStatus(allAsTransactions as Transaction[], y)
@@ -80,8 +80,8 @@ export default async function DashboardPage({
       yearStatuses={yearStatuses}
       year={year}
       years={years}
-      latestSummary={latestSummary}
       yearlySummaries={yearlySummaries}
+      extraPrincipalTxns={extraPrincipalTxns}
     />
   )
 }

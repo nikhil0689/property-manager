@@ -1,58 +1,40 @@
-import type { Property, Mortgage, YearlyMortgageSummary } from './types'
-import { getCurrentBalance, generateAmortizationSchedule } from './amortization'
+import type { Property, Mortgage } from './types'
+import { getCurrentBalance, balanceSource, type LoanInputs } from './amortization'
 
 export interface EquityBreakdown {
   currentLoanBalance: number
+  balanceSource: 'statement' | '1098' | 'schedule'
+  balanceSourceYear: number | null
   currentPropertyValue: number
+  valueIsEstimate: boolean     // true when no market value has been entered
   downPayment: number
   principalPaid: number
   total: number
-  verifiedYear: number | null
 }
 
-function getCurrentBalanceFromSummary(
-  mortgage: Mortgage,
-  summary: YearlyMortgageSummary
-): number {
-  const schedule = generateAmortizationSchedule(mortgage)
-  const now = new Date()
-  const currentYear = now.getFullYear()
-  const currentMonth = now.getMonth() + 1
-
-  const monthsAfter = schedule.filter(
-    (e) =>
-      e.year > summary.year &&
-      (e.year < currentYear || (e.year === currentYear && e.month <= currentMonth))
-  )
-
-  const principalSinceSnapshot = monthsAfter.reduce((s, e) => s + e.principal, 0)
-  return Math.max(0, summary.ending_balance - principalSinceSnapshot)
-}
-
+/**
+ * Equity = market value − loan balance. The balance follows extra principal and
+ * any known balance (statement or 1098); the value is the one the owner entered,
+ * or the purchase price until they enter one.
+ */
 export function computeCurrentEquity(
   property: Property,
   mortgage: Mortgage,
-  latestSummary: YearlyMortgageSummary | null = null
+  inputs: LoanInputs = {},
 ): EquityBreakdown {
-  let currentLoanBalance: number
-  let verifiedYear: number | null = null
-
-  if (latestSummary) {
-    currentLoanBalance = getCurrentBalanceFromSummary(mortgage, latestSummary)
-    verifiedYear = latestSummary.year
-  } else {
-    currentLoanBalance = getCurrentBalance(mortgage)
-  }
-
-  const currentPropertyValue = property.purchase_price
-  const principalPaid = mortgage.original_balance - currentLoanBalance
+  const currentLoanBalance = getCurrentBalance(mortgage, inputs)
+  const src = balanceSource(inputs)
+  const entered = Number(property.current_value)
+  const currentPropertyValue = entered > 0 ? entered : Number(property.purchase_price)
 
   return {
     currentLoanBalance,
+    balanceSource: src.source,
+    balanceSourceYear: src.year,
     currentPropertyValue,
-    downPayment: property.down_payment,
-    principalPaid,
+    valueIsEstimate: !(entered > 0),
+    downPayment: Number(property.down_payment),
+    principalPaid: Number(mortgage.original_balance) - currentLoanBalance,
     total: currentPropertyValue - currentLoanBalance,
-    verifiedYear,
   }
 }

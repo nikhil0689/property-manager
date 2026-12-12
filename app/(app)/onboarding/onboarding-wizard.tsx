@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { generateMortgageTransactions } from '@/lib/mortgage-auto-gen'
+import { computeMonthlyPI } from '@/lib/amortization'
 import { Card, CardContent, CardHeader, CardTitle, CardFooter } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -31,11 +32,6 @@ interface FormData {
 
 const STEPS = ['Property Details', 'Loan Terms', 'Review & Confirm']
 
-function computeMonthlyPI(balance: number, annualRate: number, termMonths: number): number {
-  const r = annualRate / 12
-  if (r === 0) return balance / termMonths
-  return (balance * r) / (1 - Math.pow(1 + r, -termMonths))
-}
 
 function monthName(m: number) {
   return new Date(2000, m - 1).toLocaleString('en-US', { month: 'long' })
@@ -115,6 +111,8 @@ export function OnboardingWizard({ userId }: { userId: string }) {
         term_months:      parseInt(form.termMonths),
         origination_date: form.originationDate || null,
         start_date:       `${form.loanStartYear}-${form.loanStartMonth.padStart(2, '0')}-01`,
+        actual_balance:      null,
+        actual_balance_date: null,
       }
       await generateMortgageTransactions(supabase, property.id, newMortgage)
 

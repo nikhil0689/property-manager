@@ -1,6 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { computeCurrentEquity } from '@/lib/equity'
+import { buildLoanInputs } from '@/lib/amortization'
 import { SellCalculator } from './sell-calculator'
 import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction } from '@/lib/types'
 
@@ -48,13 +49,13 @@ export default async function SellPage({
   const property = propResult.data as Property
   const mortgage = (mortgageResult.data?.[0] ?? null) as Mortgage | null
   const yearlySummaries = (summaryResult.data ?? []) as YearlyMortgageSummary[]
-  const latestSummary = yearlySummaries[0] ?? null
   const allTransactions = (txnResult.data ?? []) as Transaction[]
   const capitalImprovementTxns = allTransactions.filter((t) => t.category === 'capital_improvement')
   const scenarios = (scenariosResult.data ?? []) as SaleScenario[]
 
+  const loanInputs = buildLoanInputs(mortgage, allTransactions, yearlySummaries)
   const currentLoanBalance = mortgage
-    ? computeCurrentEquity(property, mortgage, latestSummary).currentLoanBalance
+    ? computeCurrentEquity(property, mortgage, loanInputs).currentLoanBalance
     : 0
 
   return (

@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Pencil, AlertTriangle } from 'lucide-react'
 import { formatUSD, formatPercent } from '@/lib/format'
 import { generateMortgageTransactions } from '@/lib/mortgage-auto-gen'
+import { computeMonthlyPI } from '@/lib/amortization'
 import type { Property, Mortgage } from '@/lib/types'
 
 interface Props {
@@ -20,11 +21,6 @@ interface Props {
   mortgage: Mortgage | null
 }
 
-function computeMonthlyPI(balance: number, annualRate: number, termMonths: number): number {
-  const r = annualRate / 12
-  if (r === 0) return balance / termMonths
-  return (balance * r) / (1 - Math.pow(1 + r, -termMonths))
-}
 
 export function SettingsClient({ properties, property: initialProperty, mortgage: initialMortgage }: Props) {
   const [property, setProperty] = useState(initialProperty)
@@ -38,6 +34,7 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
     purchase_date:  property.purchase_date,
     down_payment:   String(property.down_payment),
     closing_costs:  String(property.closing_costs ?? 0),
+    building_pct:   property.building_pct != null ? String(property.building_pct) : '',
   })
   const [propSaving, setPropSaving] = useState(false)
 
@@ -50,6 +47,13 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
     start_date:       mortgage?.start_date ?? '',
   })
   const [mortSaving, setMortSaving] = useState(false)
+
+  const [balanceForm, setBalanceForm] = useState({
+    actual_balance:      mortgage?.actual_balance != null ? String(mortgage.actual_balance) : '',
+    actual_balance_date: (mortgage?.actual_balance_date ?? '').slice(0, 7),
+  })
+  const [balanceSaving, setBalanceSaving] = useState(false)
+  const [balanceError, setBalanceError] = useState<string | null>(null)
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -68,6 +72,7 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
         purchase_date:  propForm.purchase_date,
         down_payment:   parseFloat(propForm.down_payment),
         closing_costs:  parseFloat(propForm.closing_costs) || 0,
+        building_pct:   parseBuildingPct(propForm.building_pct),
       })
       .eq('id', property.id)
       .select()
@@ -106,6 +111,34 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
       router.refresh()
     }
     setMortSaving(false)
+  }
+
+  async function saveActualBalance(clear = false) {
+    if (!mortgage) return
+    setBalanceError(null)
+    const amount = parseFloat(balanceForm.actual_balance.replace(/[^0-9.]/g, ''))
+    if (!clear && (!(amount >= 0) || !balanceForm.actual_balance_date)) {
+      setBalanceError('Enter the balance and the month of the statement.')
+      return
+    }
+    setBalanceSaving(true)
+    const { data, error } = await supabase
+      .from('mortgages')
+      .update({
+        actual_balance:      clear ? null : amount,
+        actual_balance_date: clear ? null : `${balanceForm.actual_balance_date}-01`,
+      })
+      .eq('id', mortgage.id)
+      .select()
+      .single()
+    if (error || !data) {
+      setBalanceError('Could not save. Try again.')
+    } else {
+      setMortgage(data as Mortgage)
+      if (clear) setBalanceForm({ actual_balance: '', actual_balance_date: '' })
+      router.refresh()
+    }
+    setBalanceSaving(false)
   }
 
   async function deleteProperty() {
@@ -154,7 +187,14 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
                 <Field label="Purchase Date"><Input type="date" value={propForm.purchase_date} onChange={(e) => setPropForm((f) => ({ ...f, purchase_date: e.target.value }))} /></Field>
                 <Field label="Down Payment"><Input type="number" value={propForm.down_payment} onChange={(e) => setPropForm((f) => ({ ...f, down_payment: e.target.value }))} /></Field>
                 <Field label="Closing Costs"><Input type="number" value={propForm.closing_costs} onChange={(e) => setPropForm((f) => ({ ...f, closing_costs: e.target.value }))} /></Field>
+                <Field label="Building share of price (%)">
+                  <Input type="number" step="0.1" min="1" max="100" value={propForm.building_pct} placeholder="80" onChange={(e) => setPropForm((f) => ({ ...f, building_pct: e.target.value }))} />
+                </Field>
               </div>
+              <p className="text-xs text-[var(--text-muted)]">
+                Building share is used for depreciation, since land isn&apos;t depreciated. Your county tax bill lists land and
+                improvement values: improvements ÷ (land + improvements). Leave blank to use 80%.
+              </p>
               <Button onClick={savePropDetails} disabled={propSaving}>{propSaving ? 'Saving…' : 'Save Changes'}</Button>
             </div>
           ) : (
@@ -165,6 +205,7 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
               <InfoItem label="Purchase Date" value={property.purchase_date} />
               <InfoItem label="Down Payment" value={formatUSD(property.down_payment)} />
               <InfoItem label="Closing Costs" value={property.closing_costs ? formatUSD(property.closing_costs) : '—'} />
+              <InfoItem label="Building Share" value={property.building_pct != null ? `${property.building_pct}%` : '80% (default)'} />
             </div>
           )}
         </CardContent>
@@ -226,6 +267,45 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
         </Card>
       )}
 
+      {/* Current loan balance */}
+      {mortgage && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm md:text-base text-[var(--text-primary)]">Current Loan Balance</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-xs text-[var(--text-secondary)]">
+              The app works out your balance from the loan terms and any extra principal you record. If you paid more
+              than the required amount, or your lender rounds differently, enter the balance from your latest statement.
+              Everything after that month is calculated from it.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Balance on statement">
+                <Input
+                  type="text" inputMode="decimal" placeholder="e.g. 250,000.00"
+                  value={balanceForm.actual_balance}
+                  onChange={(e) => setBalanceForm((f) => ({ ...f, actual_balance: e.target.value }))}
+                />
+              </Field>
+              <Field label="After the payment for (month)">
+                <Input
+                  type="month"
+                  value={balanceForm.actual_balance_date}
+                  onChange={(e) => setBalanceForm((f) => ({ ...f, actual_balance_date: e.target.value }))}
+                />
+              </Field>
+            </div>
+            {balanceError && <p className="text-xs text-[var(--negative)]">{balanceError}</p>}
+            <div className="flex gap-2">
+              <Button onClick={() => saveActualBalance(false)} disabled={balanceSaving}>{balanceSaving ? 'Saving…' : 'Save balance'}</Button>
+              {mortgage.actual_balance != null && (
+                <Button variant="outline" onClick={() => saveActualBalance(true)} disabled={balanceSaving}>Clear</Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Danger Zone */}
       <div className="rounded-xl border border-[var(--negative)]/30 bg-[var(--negative-soft)] p-6">
         <div className="flex items-center gap-2 mb-4">
@@ -260,6 +340,11 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
       </Dialog>
     </div>
   )
+}
+
+function parseBuildingPct(v: string): number | null {
+  const n = parseFloat(v)
+  return n > 0 && n <= 100 ? n : null
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
