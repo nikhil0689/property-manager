@@ -59,6 +59,10 @@ iterations.
 | purchase_date  | date      |                              |
 | down_payment   | numeric   | equity portion only          |
 | closing_costs  | numeric   | nullable                     |
+| current_value  | numeric   | nullable, owner's estimate   |
+| current_value_source | text | nullable, e.g. "Zillow"     |
+| current_value_date | date  | nullable                     |
+| building_pct   | numeric   | nullable, 1–100; default 80 for depreciation |
 | created_at     | timestamp |                              |
 
 ### mortgages
@@ -71,6 +75,8 @@ iterations.
 | term_months      | integer | 180 or 360                 |
 | origination_date | date    | actual closing date        |
 | start_date       | date    | first payment date         |
+| actual_balance   | numeric | nullable, balance on a statement, after that month's payment |
+| actual_balance_date | date | nullable, first of that month |
 
 ### transactions
 | column          | type      | notes                          |
@@ -99,12 +105,17 @@ Category enum:
             property_tax, pmi, other
 
   escrow_refund: lender refund when escrow account closes
-    or is over-funded — treated as income
+    or is over-funded — NOT income. Escrow disbursements
+    (tax, insurance) are already recorded as expenses, so the
+    refund only returns the owner's own money. Shown for
+    reference; lib/cashflow.ts summarizeTransactions excludes it.
 
   capital_improvement: value-adding work (roof, HVAC, etc.)
     - included in net CF and total cash out
     - excluded from operating CF (same as mortgage_pi/extra_principal)
     - displayed as a separate section below operating expenses
+    - counted ONCE in sale math, as cash invested
+    - depreciated separately from the month it was made
 
 ### yearly_mortgage_summaries
 | column                 | type      | notes                      |
@@ -242,6 +253,24 @@ Pure function, no side effects, not stored in database:
 
 Always use start_date as first schedule entry.
 Memoize per mortgage record — called frequently.
+
+Loan inputs (lib/amortization.ts buildLoanInputs):
+  generateAmortizationSchedule(mortgage, inputs) also applies
+  - extra principal transactions (lump sums with no month go in December)
+  - balance anchors: a 1098 ending balance (December of that year)
+    and the statement balance in mortgages.actual_balance.
+    The balance resets to the anchor and the difference is recorded
+    as `adjustment`. A statement beats a 1098 for the same month.
+  Always pass inputs when showing a balance, principal or interest.
+  The balance source of truth: statement > 1098 > schedule.
+
+Sale and report math (lib/report.ts, sell calculator):
+  Principal paid (regular + extra) is cash the owner put in. Count it
+  once, as money in; the smaller payoff at sale returns it. Never add
+  it as gain. Capital improvements are also counted once.
+  Depreciation: lib/depreciation.ts (27.5 yrs, mid-month, building
+  share of price + closing costs, plus each improvement).
+  0% capital gains ceilings by year: lib/tax.ts — update each fall.
 
 getYearScheduleTotals(mortgage, year, upToMonth?)
   Returns { interest, principal, endingBalance } for year.
