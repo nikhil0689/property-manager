@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildPropertyReport, irr, reportToCsv } from './report'
+import { buildPropertyReport, reportToCsv } from './report'
 import type { Property, Mortgage, Transaction, YearlyMortgageSummary } from './types'
 
 const property: Property = {
@@ -55,14 +55,6 @@ describe('property report', () => {
     expect(r.years.reduce((s, y) => s + y.cashFlow, 0)).toBeCloseTo(t.netCash, 4)
   })
 
-  it('net position if sold = net cash + sale proceeds after costs and payoff', () => {
-    const s = r.snapshot
-    expect(s.sellingCosts).toBeCloseTo(300000 * 0.0611 + 3200, 4)
-    expect(s.netProceedsIfSold).toBeCloseTo(300000 - s.sellingCosts - s.loanBalance, 4)
-    expect(s.netPositionIfSold).toBeCloseTo(r.totals.netCash + s.netProceedsIfSold, 4)
-    expect(s.equity).toBeCloseTo(300000 - s.loanBalance, 4)
-  })
-
   it('uses a statement balance when one is entered', () => {
     const r2 = buildPropertyReport(property, { ...mortgage, actual_balance: 170000, actual_balance_date: '2023-11-01' }, transactions, summaries, asOf)
     expect(r2.snapshot.balanceSource).toBe('statement')
@@ -72,15 +64,5 @@ describe('property report', () => {
 
   it('produces a CSV with a header, a row per year and a total', () => {
     expect(reportToCsv(r).split('\n')).toHaveLength(1 + 3 + 1)
-  })
-})
-
-describe('irr', () => {
-  it('finds a simple rate', () => {
-    expect(irr([{ t: 0, amount: -100 }, { t: 1, amount: 110 }])!).toBeCloseTo(10, 1)
-    expect(irr([{ t: 0, amount: -100 }, { t: 2, amount: 121 }])!).toBeCloseTo(10, 1)
-  })
-  it('returns null without both signs', () => {
-    expect(irr([{ t: 0, amount: 100 }])).toBeNull()
   })
 })

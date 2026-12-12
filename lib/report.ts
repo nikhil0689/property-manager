@@ -6,16 +6,6 @@ import { depreciableAssets, depreciationForYear } from './depreciation'
 // A year-by-year record of what the property has done since purchase, built
 // only from what the owner entered. Every figure is cash, before income tax.
 
-export interface SaleAssumptions {
-  sellingCostPct: number   // agent commissions + transfer tax, % of price
-  sellingFixed: number     // title, escrow, cleaning and similar flat costs
-}
-
-export const DEFAULT_SALE_ASSUMPTIONS: SaleAssumptions = {
-  sellingCostPct: 6.11,
-  sellingFixed: 3200,
-}
-
 export interface ReportYear {
   year: number
   partial: boolean
@@ -51,19 +41,9 @@ export interface PropertyReport {
     depreciation: number
   }
   snapshot: {
-    purchasePrice: number
-    value: number
-    valueIsEstimate: boolean    // true when no current value was entered
-    valueSource: string | null
     loanBalance: number
     balanceSource: 'statement' | '1098' | 'schedule'
-    equity: number
     principalPaid: number
-    appreciation: number
-    sellingCosts: number
-    netProceedsIfSold: number   // value − selling costs − loan payoff
-    netPositionIfSold: number   // netCash + netProceedsIfSold
-    annualizedReturn: number | null  // IRR of all cash flows with a sale today, %
     yearsOwned: number
   }
 }
@@ -72,31 +52,12 @@ function parseDate(d: string): Date {
   return new Date(d.split('T')[0] + 'T12:00:00')
 }
 
-/** Internal rate of return for dated cash flows (t in years). Returns % or null. */
-export function irr(flows: { t: number; amount: number }[]): number | null {
-  const hasNeg = flows.some((f) => f.amount < 0)
-  const hasPos = flows.some((f) => f.amount > 0)
-  if (!hasNeg || !hasPos) return null
-  const npv = (r: number) => flows.reduce((s, f) => s + f.amount / Math.pow(1 + r, f.t), 0)
-  let lo = -0.99, hi = 10
-  let fLo = npv(lo), fHi = npv(hi)
-  if (fLo * fHi > 0) return null
-  for (let i = 0; i < 200; i++) {
-    const mid = (lo + hi) / 2
-    const fMid = npv(mid)
-    if (Math.abs(fMid) < 0.01) return mid * 100
-    if (fLo * fMid < 0) { hi = mid; fHi = fMid } else { lo = mid; fLo = fMid }
-  }
-  return ((lo + hi) / 2) * 100
-}
-
 export function buildPropertyReport(
   property: Property,
   mortgage: Mortgage | null,
   transactions: Transaction[],
   summaries: YearlyMortgageSummary[],
   asOf: Date = new Date(),
-  sale: SaleAssumptions = DEFAULT_SALE_ASSUMPTIONS,
 ): PropertyReport {
   const purchase = parseDate(property.purchase_date)
   const purchaseYear = purchase.getFullYear()
@@ -162,23 +123,8 @@ export function buildPropertyReport(
   const cashIn = initialCash + sum('operatingExpenses') + sum('capitalImprovements') + sum('interest') + sum('principal')
 
   const loanBalance = mortgage ? getBalanceAsOf(mortgage, inputs, asOf) : 0
-  const purchasePrice = Number(property.purchase_price)
-  const value = Number(property.current_value) > 0 ? Number(property.current_value) : purchasePrice
-  const sellingCosts = value * (sale.sellingCostPct / 100) + sale.sellingFixed
-  const netProceedsIfSold = value - sellingCosts - loanBalance
   const netCash = income - cashIn
-
-  // IRR: purchase cash at t=0, each year's cash flow at the middle of the time owned that year, sale today.
-  const yearsBetween = (a: Date, b: Date) => (b.getTime() - a.getTime()) / (365.25 * 24 * 3600 * 1000)
-  const yearsOwned = Math.max(0, yearsBetween(purchase, asOf))
-  const flows: { t: number; amount: number }[] = [{ t: 0, amount: -initialCash }]
-  for (const r of years) {
-    const from = r.year === purchaseYear ? purchase : new Date(r.year, 0, 1)
-    const to = r.partial ? asOf : new Date(r.year, 11, 31)
-    const mid = new Date((from.getTime() + to.getTime()) / 2)
-    flows.push({ t: yearsBetween(purchase, mid), amount: r.cashFlow + r.initialCash })
-  }
-  flows.push({ t: yearsOwned, amount: netProceedsIfSold })
+  const yearsOwned = Math.max(0, (asOf.getTime() - purchase.getTime()) / (365.25 * 24 * 3600 * 1000))
 
   return {
     asOf: asOf.toISOString().slice(0, 10),
@@ -195,19 +141,9 @@ export function buildPropertyReport(
       depreciation: sum('depreciation'),
     },
     snapshot: {
-      purchasePrice,
-      value,
-      valueIsEstimate: !(Number(property.current_value) > 0),
-      valueSource: property.current_value_source ?? null,
       loanBalance,
       balanceSource: balanceSource(inputs, asOf).source,
-      equity: value - loanBalance,
       principalPaid: mortgage ? Number(mortgage.original_balance) - loanBalance : 0,
-      appreciation: value - purchasePrice,
-      sellingCosts,
-      netProceedsIfSold,
-      netPositionIfSold: netCash + netProceedsIfSold,
-      annualizedReturn: yearsOwned >= 1 ? irr(flows) : null,
       yearsOwned,
     },
   }
