@@ -1,10 +1,6 @@
 import type { Mortgage } from './types'
+import { computeMonthlyPI } from './amortization'
 
-function computeMonthlyPI(balance: number, annualRate: number, termMonths: number): number {
-  const r = annualRate / 12
-  if (r === 0) return balance / termMonths
-  return (balance * r) / (1 - Math.pow(1 + r, -termMonths))
-}
 
 interface DBClient {
   from(table: string): any // eslint-disable-line @typescript-eslint/no-explicit-any

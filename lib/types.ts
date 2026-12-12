@@ -8,6 +8,13 @@ export interface Property {
   down_payment: number
   closing_costs: number
   cash_to_close: number
+  // Optional: market value the owner entered (Zillow, appraisal, etc.)
+  current_value: number | null
+  current_value_source: string | null
+  current_value_date: string | null
+  // Optional: share of the purchase price that is the building, not land (0–100).
+  // Find it on the county tax bill: improvements ÷ (land + improvements). Defaults to 80.
+  building_pct: number | null
   created_at: string
 }
 
@@ -19,13 +26,18 @@ export interface Mortgage {
   term_months: number
   origination_date: string | null
   start_date: string
+  // Optional: the balance on a recent statement, after that month's payment
+  actual_balance: number | null
+  actual_balance_date: string | null
 }
 
 export interface AmortizationEntry {
   month: number
   year: number
-  principal: number
+  principal: number    // regular principal from the required payment
   interest: number
+  extra: number        // extra principal recorded for this month
+  adjustment: number   // correction to match a known balance (1098 or statement)
   balance: number
 }
 
