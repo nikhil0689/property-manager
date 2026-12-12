@@ -11,7 +11,12 @@ import {
 import { createClient } from '@/lib/supabase/client'
 import { formatUSD, formatPercent, formatDateShort } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { getYearScheduleTotals, generateAmortizationSchedule } from '@/lib/amortization'
+import { getYearScheduleTotals, generateAmortizationSchedule, getYearEndBalance, buildLoanInputs, type LoanInputs } from '@/lib/amortization'
+import {
+  depreciableAssets, depreciationForYear, accumulatedDepreciation, totalDepreciableBasis, buildingPct,
+  RESIDENTIAL_LIFE_YEARS, type DepreciableAsset,
+} from '@/lib/depreciation'
+import { gainAtZeroRate, zeroRateCeiling } from '@/lib/tax'
 import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction } from '@/lib/types'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -59,6 +64,8 @@ interface CalcResults {
   netSaleProceeds: number
   grossProceeds: number
   totalInvested: number
+  upfrontInvested: number     // down payment + closing costs + capital improvements
+  principalPaid: number       // original loan − current balance (scheduled + extra principal)
   netProfit: number
   totalReturn: number
   yearsOwned: number
@@ -69,9 +76,19 @@ interface CalcResults {
   salePrice: number
   baseCostBasis: number
   annualDepr: number
+  depreciableBasis: number
   totalDepreciation: number
   adjustedCostBasis: number
   taxableGain: number
+}
+
+// Shared inputs for every sale calculation: the loan (with extra principal and
+// known balances) and the depreciable assets (home + capital improvements).
+interface SaleContext {
+  loanInputs: LoanInputs
+  assets: DepreciableAsset[]
+  upfrontInvested: number
+  costBasis: number   // purchase price + closing costs + capital improvements
 }
 
 interface TaxResults {
@@ -108,34 +125,18 @@ interface SellCalculatorProps {
 
 // ── Init helpers ──────────────────────────────────────────────────────────────
 
-function initTaxState(purchasePrice: number, purchaseDate: string): TaxState {
-  const annualDepr = (purchasePrice * 0.80) / 27.5
-  // Strip any time/TZ suffix before parsing (Supabase can return '2022-01-28T00:00:00+00:00')
-  const datePart = (purchaseDate ?? '').split('T')[0]
-  const pd = new Date(datePart + 'T12:00:00')
-  const purchaseYear = isNaN(pd.getTime()) ? new Date().getFullYear() : pd.getFullYear()
-  const purchaseMonth = isNaN(pd.getTime()) ? 1 : pd.getMonth() + 1
+function initTaxState(assets: DepreciableAsset[]): TaxState {
   const today = new Date()
   const currentYear = today.getFullYear()
   const currentMonth = today.getMonth() + 1
+  const firstYear = assets.length ? Math.min(...assets.map((a) => a.startYear)) : currentYear
 
+  // Per-year straight-line depreciation (mid-month convention) through this month.
   const perYear: Record<number, number> = {}
-  for (let y = purchaseYear; y <= currentYear; y++) {
-    let fraction: number
-    if (y === purchaseYear && y === currentYear) {
-      fraction = Math.max(0, (currentMonth - purchaseMonth + 0.5) / 12)
-    } else if (y === purchaseYear) {
-      fraction = Math.max(0, (12.5 - purchaseMonth) / 12)
-    } else if (y === currentYear) {
-      fraction = (currentMonth - 0.5) / 12
-    } else {
-      fraction = 1
-    }
-    perYear[y] = Math.round(annualDepr * fraction)
+  for (let y = firstYear; y <= currentYear; y++) {
+    perYear[y] = Math.round(depreciationForYear(assets, y, y === currentYear ? currentMonth : 12))
   }
-
-  const yearsOwned = yearsOwnedSince(purchaseDate)
-  const formulaTotal = Math.round(annualDepr * yearsOwned)
+  const formulaTotal = Object.values(perYear).reduce((sum, v) => sum + v, 0)
 
   return {
     includeTax: false,
@@ -182,12 +183,15 @@ const DEFAULT_FORM: FormState = {
 function compute(
   form: FormState,
   loanBalance: number,
-  downPayment: number,
-  closingCosts: number | null,
+  property: Property,
   capitalImprovements: number,
-  purchasePrice: number,
-  purchaseDate: string,
+  principalPaid: number,
+  assets: DepreciableAsset[],
 ): CalcResults {
+  const downPayment = property.down_payment
+  const closingCosts = property.closing_costs
+  const purchasePrice = property.purchase_price
+  const purchaseDate = property.purchase_date
   const sp = form.sale_price || 0
 
   const listingFee  = sp * (form.listing_agent_pct / 100)
@@ -201,7 +205,11 @@ function compute(
 
   const netSaleProceeds = sp - allCosts
   const grossProceeds   = netSaleProceeds - loanBalance
-  const totalInvested   = Number(downPayment) + Number(closingCosts ?? 0) + capitalImprovements
+  // Every dollar you put in: up-front cash, improvements, and the principal you
+  // paid down (scheduled and extra). Principal is your cash too — the lower
+  // payoff at sale only gives it back, so it is not a gain.
+  const upfrontInvested = Number(downPayment) + Number(closingCosts ?? 0) + capitalImprovements
+  const totalInvested   = upfrontInvested + Math.max(0, principalPaid)
   const netProfit       = grossProceeds - totalInvested
 
   const yearsOwned = yearsOwnedSince(purchaseDate)
@@ -218,17 +226,20 @@ function compute(
   const breakEven50k        = breakEvenInvestment + 50000
 
   const baseCostBasis     = Number(purchasePrice) + Number(closingCosts ?? 0) + capitalImprovements
-  const annualDepr        = (purchasePrice * 0.80) / 27.5
-  const totalDepreciation = annualDepr * yearsOwned
+  const today             = new Date()
+  const depreciableBasis  = totalDepreciableBasis(assets)
+  const annualDepr        = depreciableBasis / RESIDENTIAL_LIFE_YEARS
+  const totalDepreciation = accumulatedDepreciation(assets, today.getFullYear(), today.getMonth() + 1)
   const adjustedCostBasis = baseCostBasis - totalDepreciation
   const taxableGain       = sp - allCosts - adjustedCostBasis
 
   return {
     listingFee, buyerFee, transferTax, totalSellingCosts,
     totalConcessions, totalPrep, allCosts, netSaleProceeds, grossProceeds,
-    totalInvested, netProfit, totalReturn, yearsOwned, annualizedReturn,
+    totalInvested, upfrontInvested, principalPaid: Math.max(0, principalPaid),
+    netProfit, totalReturn, yearsOwned, annualizedReturn,
     breakEvenLoan, breakEvenInvestment, breakEven50k,
-    salePrice: sp, baseCostBasis, annualDepr, totalDepreciation,
+    salePrice: sp, baseCostBasis, annualDepr, depreciableBasis, totalDepreciation,
     adjustedCostBasis, taxableGain,
   }
 }
@@ -307,60 +318,25 @@ interface ProjectionYear {
   saleGain: number
 }
 
-// Accumulated depreciation by end of year — exact CPA Schedule E figures.
-// Annual rate: $23,914/yr. Depreciable basis cap: $335,855 (building 80% + improvements).
-const DEPRECIATION_BY_YEAR: Record<number, number> = {
-  2022: 22921,
-  2023: 46835,
-  2024: 70749,
-  2025: 94663,
-  2026: 118577,
-  2027: 142491,
-  2028: 166405,
-  2029: 190319,
-  2030: 214233,
-  2031: 238147,
-  2032: 262061,
-  2033: 285975,
-  2034: 309889,
-  2035: 333803,
-  2036: 335855,
-}
-
-function getAccumulatedDepreciation(saleYear: number): number {
-  return DEPRECIATION_BY_YEAR[saleYear] ?? 335855
-}
-
-// Returns the loan balance as of December of the given year from the amortization schedule.
-function getDecemberBalance(mortgage: Mortgage, year: number): number {
-  const schedule = generateAmortizationSchedule(mortgage)
-  const dec = schedule.find((e) => e.year === year && e.month === 12)
-  if (dec) return dec.balance
-  const yearEntries = schedule.filter((e) => e.year === year)
-  if (yearEntries.length > 0) return yearEntries[yearEntries.length - 1].balance
-  return schedule[schedule.length - 1]?.balance ?? 0
-}
-
 function computeProjectionYear(
   year: number,
   salePrice: number,
   form: FormState,
   taxState: TaxState,
-  effectiveDepr: number,
-  annualDepr: number,
-  property: Property,
-  capitalImprovements: number,
   mortgage: Mortgage | null,
-  totalInvested: number,
   currentYear: number,
-  _currentLoanBalance: number,
+  ctx: SaleContext,
 ): ProjectionYear {
   const n = year - currentYear
 
-  const loanBalance = mortgage ? getDecemberBalance(mortgage, year) : 0
+  // Sale at the end of `year`: balance after December's payment, depreciation
+  // through December, and every dollar of principal paid by then counted as invested.
+  const loanBalance = mortgage ? getYearEndBalance(mortgage, year, ctx.loanInputs) : 0
+  const principalPaid = mortgage ? Math.max(0, Number(mortgage.original_balance) - loanBalance) : 0
+  const totalInvested = ctx.upfrontInvested + principalPaid
 
-  const accumulatedDepr = getAccumulatedDepreciation(year)
-  const adjustedBasis = Number(property.purchase_price) + Number(property.closing_costs ?? 0) + capitalImprovements - accumulatedDepr
+  const accumulatedDepr = accumulatedDepreciation(ctx.assets, year)
+  const adjustedBasis = ctx.costBasis - accumulatedDepr
 
   const pctRate = (form.listing_agent_pct + (form.seller_pays_buyers ? form.buyers_agent_pct : 0) + form.transfer_tax_pct) / 100
   const fixedCosts = form.title_escrow_fee + form.home_warranty_offer + form.buyer_credit + form.repair_credit +
@@ -382,9 +358,7 @@ function computeProjectionYear(
     recaptureTax = recapturedAmount * recaptureRate
 
     if (isEstimate && taxState.estimatedIncome > 0) {
-      const threshold = taxState.filingStatus === 'MFJ' ? CG_THRESHOLD_MFJ : CG_THRESHOLD_SINGLE
-      const roomAt0 = Math.max(0, threshold - taxState.estimatedIncome)
-      const gainAt0 = Math.min(remainingGain, roomAt0)
+      const gainAt0 = gainAtZeroRate(year, taxState.filingStatus, taxState.estimatedIncome, recapturedAmount, remainingGain)
       capitalGainsTax = (remainingGain - gainAt0) * 0.15
     } else {
       capitalGainsTax = remainingGain * (isEstimate ? 0.15 : taxState.cgRate / 100)
@@ -424,9 +398,7 @@ interface OperatingData {
   missingYears: number[]
 }
 
-// 2026 0% long-term CG thresholds (taxable income, not AGI)
-const CG_THRESHOLD_MFJ    = 94050
-const CG_THRESHOLD_SINGLE = 47025
+// Estimate tab applies California's 9.3% bracket to the whole gain.
 const CA_RATE = 0.093
 
 function computeTax(
@@ -478,9 +450,8 @@ function computeTax(
       gainAt15pct     = remainingGain
       capitalGainsTax = remainingGain * 0.15
     } else {
-      const threshold  = taxState.filingStatus === 'MFJ' ? CG_THRESHOLD_MFJ : CG_THRESHOLD_SINGLE
-      const roomAt0pct = Math.max(0, threshold - taxState.estimatedIncome)
-      gainAt0pct       = Math.min(remainingGain, roomAt0pct)
+      // Ordinary income fills the 0% bracket first, then the recaptured gain.
+      gainAt0pct       = gainAtZeroRate(new Date().getFullYear(), taxState.filingStatus, taxState.estimatedIncome, recapturedAmount, remainingGain)
       gainAt15pct      = remainingGain - gainAt0pct
       capitalGainsTax  = gainAt15pct * 0.15
     }
@@ -930,14 +901,14 @@ function generateReportText(
     '',
     r(taxState.includeTax ? 'Net cash after tax:' : 'Net cash before tax:', formatUSD(netCashFromSale)),
     r('− Cash invested:', neg(results.totalInvested)),
-    '  (Down payment + closing costs + capital improvements.',
-    '   Principal payments excluded — already in loan payoff.)',
+    '  (Down payment + closing costs + capital improvements',
+    `   + ${formatUSD(results.principalPaid)} principal paid down from your pocket.)`,
     D,
     r('INCREMENTAL CASH GAIN:', formatUSD(incrementalCashGain)),
     '',
-    '  This is the extra cash returned above your original',
-    '  out-of-pocket investment. It does not include rental',
-    '  income or operating cash flows during ownership.',
+    '  This is the cash returned above everything you put in.',
+    '  It does not include rental income or operating cash',
+    '  flows during ownership.',
     '', D, '',
     'SECTION 3 — RENTAL PERFORMANCE (FROM YOUR RECORDS)',
     '',
@@ -945,16 +916,14 @@ function generateReportText(
     '',
     '  OPERATING EXPENSES',
     r('  Regular expenses:', neg(operatingData.regularOperatingExpenses)),
-    r('  Capital improvements:', neg(operatingData.capitalImprovementExpenses)),
     r('  Mortgage interest:', neg(operatingData.totalInterestPaid)),
     D,
     r('  Total expenses:', neg(operatingData.totalOperatingExpenses)),
     D,
     r('True operating CF:', formatUSD(operatingData.operatingCF)),
     '',
-    `  Note: Mortgage principal (${formatUSD(Math.max(0, originalLoanBalance - currentLoanBalance))}) excluded`,
-    '  — it builds equity and is already reflected in sale proceeds.',
-    '  Mortgage interest included as a real cash expense.',
+    '  Principal and capital improvements are counted once, as',
+    '  cash invested in Section 2. Escrow refunds are not income.',
   )
   if (operatingData.estimatedInterestYears.length > 0) {
     L.push(
@@ -989,8 +958,8 @@ function generateReportText(
     D,
     r('Principal paid down:', formatUSD(principalPaidDown)),
     '',
-    '  This principal reduction is already captured in your',
-    '  net sale proceeds. Shown here for context only.',
+    '  You paid this principal out of pocket, so it is counted',
+    '  as cash invested. The lower payoff at sale returns it.',
     '', D, '',
     'TOTAL ECONOMIC GAIN',
     '',
@@ -1001,9 +970,9 @@ function generateReportText(
     r(`On ${formatUSD(results.totalInvested)} invested:`, `${totalReturn.toFixed(1)}%`),
     r('Annualized:', `${annualizedTotal.toFixed(1)}%`),
     '',
-    '  Annualized return based on cash invested, operating cash',
-    '  flows, and sale proceeds. Mortgage principal excluded as',
-    '  it is equity accumulation already captured in sale proceeds.',
+    '  Total = sale proceeds − everything you put in (down payment,',
+    '  closing costs, improvements, principal) + rent − expenses',
+    '  − interest. Each dollar is counted once.',
     '', D, '',
   )
 
@@ -1242,8 +1211,11 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
           {capitalImprovements > 0 && (
             <DocRow label="− Capital improvements" value={`−${formatUSD(capitalImprovements)}`} />
           )}
+          {results.principalPaid > 0 && (
+            <DocRow label="− Principal paid down (scheduled + extra)" value={`−${formatUSD(results.principalPaid)}`} />
+          )}
         </div>
-        <DocNote>Principal payments excluded — already reflected in loan payoff</DocNote>
+        <DocNote>Principal is cash you paid in. The lower loan payoff at sale gives it back, so it isn&apos;t a gain.</DocNote>
         <div className={cn('rounded-lg px-5 py-4 mt-3', incrementalCashGain >= 0 ? 'bg-[var(--positive-soft)]' : 'bg-[var(--negative-soft)]')}>
           <div className="flex justify-between items-baseline">
             <span className="text-[12px] font-semibold tracking-[0.06em] uppercase text-[var(--text-secondary)]">
@@ -1255,7 +1227,7 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
           </div>
         </div>
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed mt-2">
-          Extra cash returned above your out-of-pocket investment. Does not include rental income or operating cash flows earned during ownership.
+          Cash returned above everything you put in. Does not include rental income or operating cash flows earned during ownership.
         </p>
 
         <DocDivider />
@@ -1281,11 +1253,6 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
               negative={operatingData.regularOperatingExpenses > 0}
             />
             <DocRow
-              label="Capital improvements"
-              value={`−${formatUSD(operatingData.capitalImprovementExpenses)}`}
-              negative={operatingData.capitalImprovementExpenses > 0}
-            />
-            <DocRow
               label="Mortgage interest"
               value={`−${formatUSD(operatingData.totalInterestPaid)}`}
               negative={operatingData.totalInterestPaid > 0}
@@ -1305,7 +1272,7 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
         </div>
         <div className="rounded-lg bg-[var(--bg-elevated)] px-4 py-3 mt-3">
           <p className="text-[12px] text-[var(--text-secondary)] leading-snug">
-            Mortgage principal ({formatUSD(Math.max(0, originalLoanBalance - currentLoanBalance))}) excluded — it builds equity and is already reflected in sale proceeds. Mortgage interest included as a real cash expense.
+            Principal and capital improvements are counted once, as cash invested in Section 2. Escrow refunds aren&apos;t income. Mortgage interest is a real cash expense.
           </p>
         </div>
         {/* Interest data quality */}
@@ -1354,7 +1321,7 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
         />
         <div className="rounded-lg bg-[var(--bg-elevated)] px-4 py-3 mt-3">
           <p className="text-[12px] text-[var(--text-secondary)] leading-snug">
-            This principal reduction is already captured in your net sale proceeds. Shown here for context only.
+            You paid this principal out of pocket, so it&apos;s counted as cash invested in Section 2. The lower payoff at sale returns it.
           </p>
         </div>
 
@@ -1405,7 +1372,7 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
                 </div>
               </div>
               <p className="text-[11px] text-[var(--text-muted)] leading-relaxed mt-2">
-                Annualized return based on cash invested, operating cash flows, and {taxState.includeTax ? 'after-tax' : 'pre-tax'} sale proceeds. Mortgage principal excluded — it is equity accumulation already captured in sale proceeds.
+                Total = {taxState.includeTax ? 'after-tax' : 'pre-tax'} sale proceeds − everything you put in (down payment, closing costs, improvements, principal) + rent − expenses − interest. Each dollar is counted once.
               </p>
             </>
           )
@@ -1597,7 +1564,7 @@ function CapGainsTaxCard({
                 Your taxable income before this sale — from last year&apos;s 1040 line 15
               </label>
               <p className="text-[11px] text-[var(--text-muted)] mb-1.5 leading-snug">
-                Used to determine your capital gains bracket (MFJ: $94,050 threshold for the 0% rate).
+                Used to determine your capital gains bracket ({new Date().getFullYear()} 0% rate tops out at {formatUSD(zeroRateCeiling(new Date().getFullYear(), taxState.filingStatus))} for {taxState.filingStatus === 'MFJ' ? 'married filing jointly' : 'single filers'}).
               </p>
               <MoneyInput
                 value={taxState.estimatedIncome}
@@ -1606,9 +1573,7 @@ function CapGainsTaxCard({
               />
               {taxState.estimatedIncome > 0 ? (
                 <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
-                  {taxState.filingStatus === 'MFJ'
-                    ? `${formatUSD(Math.max(0, CG_THRESHOLD_MFJ - taxState.estimatedIncome))} of headroom before 15% bracket`
-                    : `${formatUSD(Math.max(0, CG_THRESHOLD_SINGLE - taxState.estimatedIncome))} of headroom before 15% bracket`}
+                  {`${formatUSD(Math.max(0, zeroRateCeiling(new Date().getFullYear(), taxState.filingStatus) - taxState.estimatedIncome))} of headroom before 15% bracket`}
                 </p>
               ) : (
                 <p className="text-[11px] text-[var(--accent)] mt-1.5">
@@ -1782,7 +1747,7 @@ function CapGainsTaxCard({
                     deprOpen ? 'max-h-40' : 'max-h-0',
                   )}>
                     <div className="rounded-lg bg-[var(--bg-elevated)] px-4 py-3 text-[12px] text-[var(--text-secondary)] space-y-1 leading-relaxed">
-                      <p>Building value (80% of purchase): {formatUSD(property.purchase_price * 0.80)}</p>
+                      <p>Depreciable basis: {formatUSD(results.depreciableBasis)} (building share {buildingPct(property)}% of price + closing costs, plus improvements)</p>
                       <p>÷ 27.5 years = {formatUSD(results.annualDepr)}/yr (IRS straight-line)</p>
                       <p>× {results.yearsOwned.toFixed(1)} years owned ≈ {formatUSD(results.totalDepreciation)} formula total</p>
                       <p className="text-[var(--text-muted)]">Per-year rows use the IRS mid-month convention for the first and last year.</p>
@@ -1888,14 +1853,13 @@ function CapGainsTaxCard({
 // ── Future sale projections component ────────────────────────────────────────
 
 function FutureSaleProjections({
-  form, taxState, effectiveDepr, annualDepr, results, taxResults, property,
+  form, taxState, results, taxResults, property,
   capitalImprovements, mortgage, currentLoanBalance, projPrices, onProjPricesChange,
-  onCopyProj,
+  onCopyProj, ctx,
 }: {
   form: FormState
   taxState: TaxState
-  effectiveDepr: number
-  annualDepr: number
+  ctx: SaleContext
   results: CalcResults
   taxResults: TaxResults
   property: Property
@@ -1923,13 +1887,9 @@ function FutureSaleProjections({
     return projYears.map((year) => {
       const price = projPrices[year]
       if (!price || price <= 0) return null
-      return computeProjectionYear(
-        year, price, form, taxState, effectiveDepr, annualDepr,
-        property, capitalImprovements, mortgage, results.totalInvested, currentYear,
-        currentLoanBalance,
-      )
+      return computeProjectionYear(year, price, form, taxState, mortgage, currentYear, ctx)
     })
-  }, [projPrices, projYears, form, taxState, effectiveDepr, annualDepr, property, capitalImprovements, mortgage, results.totalInvested, currentYear, currentLoanBalance])
+  }, [projPrices, projYears, form, taxState, mortgage, currentYear, ctx])
 
   const anyEntered = projYears.some((y) => (projPrices[y] ?? 0) > 0)
 
@@ -1940,10 +1900,10 @@ function FutureSaleProjections({
   // Loan paid-off year from schedule
   const loanPayoffYear = React.useMemo(() => {
     if (!mortgage) return null
-    const schedule = generateAmortizationSchedule(mortgage)
+    const schedule = generateAmortizationSchedule(mortgage, ctx.loanInputs)
     const lastEntry = schedule[schedule.length - 1]
     return lastEntry ? lastEntry.year : null
-  }, [mortgage])
+  }, [mortgage, ctx.loanInputs])
 
   const noProfitFound = anyEntered && !firstProfitRow
 
@@ -2005,12 +1965,13 @@ function FutureSaleProjections({
     }
     L.push('')
     L.push('Accumulated depreciation by year:')
-    L.push('  Annual depreciation rate: $23,914/yr  |  Source: Schedule E  |  Cap: $335,855')
+    const deprBasis = totalDepreciableBasis(ctx.assets)
+    L.push(`  Depreciable basis: ${formatUSD(deprBasis)}  |  ${formatUSD(deprBasis / RESIDENTIAL_LIFE_YEARS)}/yr over ${RESIDENTIAL_LIFE_YEARS} years`)
     for (let i = 0; i < projYears.length; i++) {
       const year = projYears[i]
-      const depr = getAccumulatedDepreciation(year)
-      const capped = depr >= 335855
-      L.push(`  ${year}: ${formatUSD(depr)}${capped ? '  (capped — fully depreciated)' : ''}`)
+      const depr = accumulatedDepreciation(ctx.assets, year)
+      const capped = depr >= deprBasis - 0.5
+      L.push(`  ${year}: ${formatUSD(depr)}${capped ? '  (fully depreciated)' : ''}`)
     }
     L.push('')
     L.push('⚠ Projections assume current tax rates and no additional capital')
@@ -2078,11 +2039,9 @@ function FutureSaleProjections({
         <MarketScenarioProjections
           form={form}
           taxState={taxState}
-          property={property}
-          capitalImprovements={capitalImprovements}
           mortgage={mortgage}
-          totalInvested={results.totalInvested}
           currentLoanBalance={currentLoanBalance}
+          ctx={ctx}
         />
       )}
 
@@ -2532,11 +2491,10 @@ function FutureSaleProjections({
       {/* Notes */}
       <div className="mt-6 pt-4 border-t border-[var(--border-subtle)] space-y-2">
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          Annual depreciation rate: $23,914/yr · Source: your Schedule E figures · Capped at $335,855 depreciable basis.
+          Depreciation: {formatUSD(totalDepreciableBasis(ctx.assets) / RESIDENTIAL_LIFE_YEARS)}/yr on a {formatUSD(totalDepreciableBasis(ctx.assets))} depreciable basis (building share of price and closing costs, plus improvements), straight-line over {RESIDENTIAL_LIFE_YEARS} years.
         </p>
         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          Note: Loan balances are from the original amortization schedule (December of each year).
-          Extra principal payments already made are not carried forward in these projections.
+          Note: Loan balances are December of each year, starting from your extra principal and latest known balance.
         </p>
       </div>
       </>)}
@@ -2568,19 +2526,14 @@ function computeScenarioRows(
   thisYear: number,
   form: FormState,
   taxState: TaxState,
-  property: Property,
-  capitalImprovements: number,
   mortgage: Mortgage | null,
-  totalInvested: number,
+  ctx: SaleContext,
 ): ScenarioRow[] {
   const projYears = Array.from({ length: 11 }, (_, i) => thisYear + i)
   return projYears.map((year) => {
     const n = year - thisYear
     const price = Math.round(startingValue * Math.pow(1 + rate / 100, n))
-    const py = computeProjectionYear(
-      year, price, form, taxState, 0, 0,
-      property, capitalImprovements, mortgage, totalInvested, thisYear, 0,
-    )
+    const py = computeProjectionYear(year, price, form, taxState, mortgage, thisYear, ctx)
     return {
       year,
       price,
@@ -2621,15 +2574,13 @@ function RateSliderInput({ label, value, onChange }: { label: string; value: num
 }
 
 function MarketScenarioProjections({
-  form, taxState, property, capitalImprovements, mortgage, totalInvested, currentLoanBalance,
+  form, taxState, mortgage, currentLoanBalance, ctx,
 }: {
   form: FormState
   taxState: TaxState
-  property: Property
-  capitalImprovements: number
   mortgage: Mortgage | null
-  totalInvested: number
   currentLoanBalance: number
+  ctx: SaleContext
 }) {
   const thisYear = new Date().getFullYear()
   const [bearRate, setBearRate] = useState(1.5)
@@ -2650,10 +2601,10 @@ function MarketScenarioProjections({
     return SCENARIO_DEFS.map(({ label, rate }) => ({
       label,
       rate,
-      rows: computeScenarioRows(rate, startingValue, thisYear, form, taxState, property, capitalImprovements, mortgage, totalInvested),
+      rows: computeScenarioRows(rate, startingValue, thisYear, form, taxState, mortgage, ctx),
     }))
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bearRate, baseRate, bullRate, startingValue, form, taxState, property, capitalImprovements, mortgage, totalInvested, thisYear])
+  }, [bearRate, baseRate, bullRate, startingValue, form, taxState, mortgage, ctx, thisYear])
 
   const activeScenario = scenarios.find((s, i) => (['bear', 'base', 'bull'] as const)[i] === activeTab) ?? scenarios[1]
   const firstProfit = activeScenario.rows.find((r) => r.profit > 0) ?? null
@@ -2877,7 +2828,7 @@ export function SellCalculator({
 
   const [form, setForm]       = useState<FormState>(DEFAULT_FORM)
   const [taxState, setTaxState] = useState<TaxState>(() =>
-    initTaxState(property.purchase_price, property.purchase_date),
+    initTaxState(depreciableAssets(property, capitalImprovementTxns)),
   )
   const [scenarios, setScenarios]   = useState<SaleScenario[]>(initialScenarios)
   const [saveOpen, setSaveOpen]     = useState(false)
@@ -2900,13 +2851,27 @@ export function SellCalculator({
     [capitalImprovementTxns],
   )
 
+  // Loan inputs (extra principal, 1098 year-end balances, statement balance)
+  // and depreciable assets (home + improvements) shared by every calculation.
+  const loanInputs = useMemo(
+    () => buildLoanInputs(mortgage, allTransactions, yearlySummaries),
+    [mortgage, allTransactions, yearlySummaries],
+  )
+  const deprAssets = useMemo(
+    () => depreciableAssets(property, capitalImprovementTxns),
+    [property, capitalImprovementTxns],
+  )
+  const principalPaid = mortgage ? Math.max(0, Number(mortgage.original_balance) - currentLoanBalance) : 0
+
   const operatingData = useMemo((): OperatingData => {
     let totalRentalIncome = 0, regularOperatingExpenses = 0, capitalImprovementExpenses = 0, totalMortgagePi = 0
     const txnYears = new Set<number>()
     for (const t of allTransactions) {
       txnYears.add(t.year)
       const amt = Number(t.amount)
-      if (t.type === 'income') {
+      if (t.category === 'escrow_refund') {
+        // excluded — escrow refunds return your own money; only escrow disbursements are recorded as expenses
+      } else if (t.type === 'income') {
         totalRentalIncome += amt
       } else if (t.category === 'mortgage_pi') {
         totalMortgagePi += amt
@@ -2947,14 +2912,18 @@ export function SellCalculator({
           totalInterestPaid += summary.interest_paid
           verifiedInterestYears.push(y)
         } else {
-          const { interest } = getYearScheduleTotals(mortgage, y)
+          // Current year: only the payments made so far
+          const upTo = y === currentYear ? new Date().getMonth() + 1 : undefined
+          const { interest } = getYearScheduleTotals(mortgage, y, upTo, loanInputs)
           totalInterestPaid += interest
           if (interest > 0) estimatedInterestYears.push(y)
         }
       }
     }
 
-    const totalOperatingExpenses = regularOperatingExpenses + capitalImprovementExpenses + totalInterestPaid
+    // Capital improvements are counted once, as cash invested (with down payment
+    // and closing costs), so they stay out of operating cash flow.
+    const totalOperatingExpenses = regularOperatingExpenses + totalInterestPaid
     const allInterestVerified = mortgage
       ? estimatedInterestYears.length === 0 && verifiedInterestYears.length > 0
       : true
@@ -2972,7 +2941,7 @@ export function SellCalculator({
       operatingCF: totalRentalIncome - totalOperatingExpenses,
       missingYears,
     }
-  }, [allTransactions, property.purchase_date, mortgage, yearlySummaries])
+  }, [allTransactions, property.purchase_date, mortgage, yearlySummaries, loanInputs])
 
   const deprYears = useMemo(() => {
     const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
@@ -2981,25 +2950,18 @@ export function SellCalculator({
   }, [property.purchase_date])
 
   const results = useMemo(() =>
-    compute(form, currentLoanBalance, property.down_payment, property.closing_costs, capitalImprovements, property.purchase_price, property.purchase_date),
-    [form, currentLoanBalance, property, capitalImprovements],
+    compute(form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets),
+    [form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets],
   )
 
-  const effectiveDepr = useMemo(() => computeEffectiveDepreciation(taxState), [taxState])
+  const saleCtx = useMemo((): SaleContext => ({
+    loanInputs,
+    assets: deprAssets,
+    upfrontInvested: results.upfrontInvested,
+    costBasis: results.baseCostBasis,
+  }), [loanInputs, deprAssets, results.upfrontInvested, results.baseCostBasis])
 
-  // Most recent full-year depreciation from user's Schedule E (e.g. $23,914).
-  // Falls back to formula estimate only if user hasn't entered per-year figures.
-  const projAnnualDepr = useMemo(() => {
-    const prevYear = new Date().getFullYear() - 1
-    if (taxState.deprMode === 'per_year') {
-      const prevYearEntry = taxState.deprPerYear[prevYear]
-      if (prevYearEntry && prevYearEntry > 0) return prevYearEntry
-      // Try two years back in case previous year isn't filled in yet
-      const twoYearsBack = taxState.deprPerYear[prevYear - 1]
-      if (twoYearsBack && twoYearsBack > 0) return twoYearsBack
-    }
-    return results.annualDepr
-  }, [taxState, results.annualDepr])
+  const effectiveDepr = useMemo(() => computeEffectiveDepreciation(taxState), [taxState])
 
   const taxResults = useMemo(() =>
     computeTax(results, taxState, effectiveDepr),
@@ -3014,12 +2976,11 @@ export function SellCalculator({
         scenario: s,
         results: compute(
           scenarioToForm(s),
-          currentLoanBalance, property.down_payment, property.closing_costs,
-          capitalImprovements, property.purchase_price, property.purchase_date,
+          currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets,
         ),
       }
     }).filter(Boolean) as { scenario: SaleScenario; results: CalcResults }[]
-  }, [compareIds, scenarios, currentLoanBalance, property, capitalImprovements])
+  }, [compareIds, scenarios, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets])
 
   const set = useCallback(<K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -3107,7 +3068,7 @@ export function SellCalculator({
   }
 
   function loadScenario(s: SaleScenario) {
-    const base = initTaxState(property.purchase_price, property.purchase_date)
+    const base = initTaxState(deprAssets)
     setForm(scenarioToForm(s))
     setTaxState(scenarioToTaxState(s, base))
     setBuyerCreditIsAuto(false)
@@ -3168,7 +3129,7 @@ export function SellCalculator({
             <div className="overflow-x-auto pb-1">
               <div className="flex gap-2 min-w-max">
                 {scenarios.map((s) => {
-                  const sr = compute(scenarioToForm(s), currentLoanBalance, property.down_payment, property.closing_costs, capitalImprovements, property.purchase_price, property.purchase_date)
+                  const sr = compute(scenarioToForm(s), currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets)
                   const isActive = activeScenarioId === s.id
                   return (
                     <div
@@ -3574,8 +3535,7 @@ export function SellCalculator({
       <FutureSaleProjections
         form={form}
         taxState={taxState}
-        effectiveDepr={effectiveDepr}
-        annualDepr={projAnnualDepr}
+        ctx={saleCtx}
         results={results}
         taxResults={taxResults}
         property={property}
