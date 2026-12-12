@@ -4,7 +4,7 @@ import { IconDownload, IconPrinter } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { formatUSD } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { reportToCsv, DEFAULT_SALE_ASSUMPTIONS, type PropertyReport } from '@/lib/report'
+import { reportToCsv, type PropertyReport } from '@/lib/report'
 import type { Property } from '@/lib/types'
 
 const BALANCE_SOURCE_LABEL: Record<PropertyReport['snapshot']['balanceSource'], string> = {
@@ -37,7 +37,7 @@ export function ReportClient({ property, report }: { property: Property; report:
         <div>
           <h1 className="text-xl md:text-2xl font-semibold text-[var(--text-primary)]">{property.name}: performance so far</h1>
           <p className="text-sm text-[var(--text-secondary)] mt-1">
-            As of {asOf} · owned {s.yearsOwned.toFixed(1)} years · every figure is cash, before income tax
+            As of {asOf} · owned {s.yearsOwned.toFixed(1)} years · every figure is cash you received or spent, before income tax
           </p>
         </div>
         <div className="flex gap-2 print:hidden">
@@ -46,39 +46,11 @@ export function ReportClient({ property, report }: { property: Property; report:
         </div>
       </div>
 
-      {/* Where you stand */}
-      <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Stat label="If you sold today" value={signed(s.netPositionIfSold)} tone={s.netPositionIfSold >= 0 ? 'pos' : 'neg'}
-          sub="Everything you got back minus everything you put in" />
-        <Stat label="Annualized return" value={s.annualizedReturn === null ? '—' : `${s.annualizedReturn.toFixed(1)}%`}
-          tone={s.annualizedReturn === null ? undefined : s.annualizedReturn >= 0 ? 'pos' : 'neg'}
-          sub={s.annualizedReturn === null ? 'Shown after one year of ownership' : 'Internal rate of return, sale today'} />
-        <Stat label="Equity" value={formatUSD(s.equity)} sub={`Value ${formatUSD(s.value)} − loan ${formatUSD(s.loanBalance)}`} />
-        <Stat label="Cash flow so far" value={signed(t.netCash)} tone={t.netCash >= 0 ? 'pos' : 'neg'}
-          sub="Income minus every dollar spent, including down payment" />
-      </section>
-
-      {s.valueIsEstimate && (
-        <p className="text-xs rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] px-4 py-2.5 print:hidden">
-          No current home value is saved, so the report uses your purchase price. Set the value on the Dashboard for a truer picture.
-        </p>
-      )}
-
-      {/* Snapshot */}
-      <section className="rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">If you sold today</h2>
-        <div className="space-y-1.5 text-sm">
-          <Row label={`Home value${s.valueIsEstimate ? ' (purchase price)' : s.valueSource ? ` (${s.valueSource})` : ''}`} value={formatUSD(s.value)} />
-          <Row label={`Selling costs (${DEFAULT_SALE_ASSUMPTIONS.sellingCostPct}% + ${formatUSD(DEFAULT_SALE_ASSUMPTIONS.sellingFixed)})`} value={`−${formatUSD(s.sellingCosts)}`} />
-          <Row label={`Loan payoff (${BALANCE_SOURCE_LABEL[s.balanceSource]})`} value={`−${formatUSD(s.loanBalance)}`} />
-          <Row label="Cash you'd receive" value={signed(s.netProceedsIfSold)} strong />
-          <Row label="Plus cash flow so far" value={signed(t.netCash)} />
-          <Row label="Net position" value={signed(s.netPositionIfSold)} strong tone={s.netPositionIfSold >= 0 ? 'pos' : 'neg'} />
-        </div>
-        <p className="text-xs text-[var(--text-muted)] mt-3">
-          Before income tax. Principal you paid is counted once, as money in; the smaller payoff at sale returns it.
-          Appreciation since purchase: {signed(s.appreciation)}. Principal paid down: {formatUSD(s.principalPaid)}.
-        </p>
+      {/* Totals */}
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Stat label="Money in" value={formatUSD(t.income)} sub="Rent and other income, escrow refunds left out" />
+        <Stat label="Money out" value={formatUSD(t.cashIn)} sub="Every dollar spent, including down payment and principal" />
+        <Stat label="Net cash flow" value={signed(t.netCash)} tone={t.netCash >= 0 ? 'pos' : 'neg'} sub="Money in minus money out" />
       </section>
 
       {/* Money in and out */}
@@ -94,6 +66,7 @@ export function ReportClient({ property, report }: { property: Property; report:
           <Row label="Net cash flow" value={signed(t.netCash)} strong tone={t.netCash >= 0 ? 'pos' : 'neg'} />
         </div>
         <p className="text-xs text-[var(--text-muted)] mt-3">
+          Principal paid down so far: {formatUSD(s.principalPaid)}. Loan balance today: {formatUSD(s.loanBalance)}, {BALANCE_SOURCE_LABEL[s.balanceSource]}.
           Escrow refunds aren&apos;t counted as income, because the escrow payments themselves are recorded as tax and insurance.
           Depreciation claimed or claimable so far: {formatUSD(t.depreciation)} (a tax deduction, not cash).
         </p>
