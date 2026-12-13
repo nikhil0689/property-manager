@@ -190,7 +190,10 @@ function AppShellInner({ properties, isDemo = false, children }: ShellProps) {
     if (id === current) return
     // Navigate to the current page section (e.g. /dashboard) with new property
     const pathParts = pathname.split('/').filter(Boolean)
-    const section = pathParts[1] ? `/${pathParts[0]}/${pathParts[1]}` : `/${pathParts[0] ?? 'dashboard'}`
+    // Sell Now keeps the property in the path, so swap it instead of carrying the old one over.
+    const section = pathParts[0] === 'sell'
+      ? `/sell/${id}`
+      : pathParts[1] ? `/${pathParts[0]}/${pathParts[1]}` : `/${pathParts[0] ?? 'dashboard'}`
     router.push(`${section}?propertyId=${id}`)
     setDrawerOpen(false)
   }

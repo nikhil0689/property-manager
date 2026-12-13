@@ -61,6 +61,7 @@ export default async function SellPage({
 
   return (
     <SellCalculator
+      key={property.id}
       property={property}
       mortgage={mortgage}
       currentLoanBalance={currentLoanBalance}
