@@ -270,7 +270,29 @@ Sale and report math (lib/report.ts, sell calculator):
   it as gain. Capital improvements are also counted once.
   Depreciation: lib/depreciation.ts (27.5 yrs, mid-month, building
   share of price + closing costs, plus each improvement).
-  0% capital gains ceilings by year: lib/tax.ts — update each fall.
+  Tax figures by year (lib/tax.ts — update each fall): ordinary brackets,
+  standard deduction, and the 0% and 15% capital gains ceilings.
+  Sale tax (lib/sale-tax.ts, saleTax): with taxable income entered,
+    released losses come off ordinary income first; depreciation
+    recapture is taxed at the owner's bracket, capped at 25%; the rest
+    of the gain stacks into 0% / 15% / 20%; 3.8% NIIT applies to the
+    gain above the MAGI threshold ($200k single, $250k MFJ; MAGI is
+    approximated as taxable income + standard deduction). Without
+    income, or with custom rates: 25% / 15% (or the custom rates), no
+    NIIT, and released losses reduce the gain (recapture first).
+    State tax is the state rate on (gain − released losses).
+  Suspended passive losses (Form 8582 carryover) are an input on the
+  tax card, default 0. Not saved with scenarios.
+  Rent counts in profit: break-even and $50K prices, the value range
+  profit and every future-year profit include the rent kept so far
+  (rent − costs − interest, the report's operating CF). Future years
+  add rent − costs − interest from next month through December of the
+  sale year (keepPeriod). Principal stays in money put in.
+  Break-even: (loan + invested − rent kept + fixed costs + target)
+  ÷ (1 − percentage selling costs), so the extra $50K also covers its
+  own selling costs.
+  The sale month counts half a month of depreciation (mid-month
+  convention): accumulatedDepreciation(assets, year, month − 0.5).
   Report equity (reportEquity): purchase price − loan balance, and
   the owner's estimate (properties.current_value) − loan balance,
   with the difference as appreciation. No selling costs or tax on the
@@ -653,8 +675,8 @@ Accessible via "Sell Now" button in dashboard top bar.
 
   Break-even prices (three tiers):
     Just cover the loan
-    Recover total investment
-    Recover investment + $50k
+    Recover total investment (less rent kept so far)
+    Recover investment + $50k (less rent kept so far)
   The after-tax "recover total investment" price is also shown at the top,
   in the Sale Price card.
 
@@ -679,9 +701,12 @@ Two sub-tabs: Estimate (auto rates) vs Custom (manual).
       Saved scenarios keep the rate (state_tax_rate, include_state_tax = rate > 0),
       not the state. Older estimate-tab scenarios load at their saved 9.3%.
 
+    Past rental losses you couldn't deduct (Form 8582), default 0
+
   Custom mode adds:
     Capital gains rate %
     Depreciation recapture rate %
+    (no 3.8% NIIT in custom mode)
 
   Depreciation section:
     Toggle: "Total" or "Per Year" entry
@@ -695,7 +720,10 @@ Two sub-tabs: Estimate (auto rates) vs Custom (manual).
     Adjusted cost basis
     Taxable gain
     Depreciation recapture tax
-    Capital gains tax (with 0% / 15% bracket breakdown)
+    Depreciation recapture at the owner's bracket, up to 25%
+    Capital gains tax (with 0% / 15% / 20% bracket breakdown)
+    3.8% net investment income tax
+    Released rental losses (a saving)
     State tax (if enabled)
     Total tax
     Net cash after tax
@@ -708,10 +736,13 @@ Two sub-tabs: Estimate (auto rates) vs Custom (manual).
   Each row computes: sale year, price, loan balance at
   year-end, net before tax, accumulated depreciation,
   tax (federal + state), net after tax, gain on investment.
+  Gain = net after tax − money put in + rent kept so far + rent until
+  the sale (the rent inputs above the projections, always shown).
   Rows are saved to sale_scenarios.projection_prices (jsonb).
 
 #### Keep renting vs sell now (lib/keep-vs-sell.ts)
-  Toggle above the projections. Inputs: rent per month, costs per month (not
+  Rent inputs always show above the projections (they feed every year's profit);
+  the toggle adds the keep-vs-sell columns. Inputs: rent per month, costs per month (not
   the mortgage), rent and cost growth per year, and what the cash from selling
   now could earn per year. Rent and costs start from the last full year of
   transactions (income and operating expenses ÷ 12).
