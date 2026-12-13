@@ -14,6 +14,7 @@ export default async function SettingsPage({
   const supabase = await createClient()
   const viewer = await getViewer(supabase)
   if (!viewer) redirect('/login')
+  const { data: { user } } = await supabase.auth.getUser()
 
   const { data: propertiesData } = await supabase
     .from('properties')
@@ -37,6 +38,7 @@ export default async function SettingsPage({
       properties={properties}
       property={property}
       mortgage={(mortgages?.[0] ?? null) as Mortgage | null}
+      email={user?.email ?? null}
     />
   )
 }

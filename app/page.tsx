@@ -79,7 +79,7 @@ const FAQ = [
   },
   {
     q: 'Who can see my numbers?',
-    a: 'Only you. Each account can read and change only its own properties, and the database enforces that on every table.',
+    a: 'Only you. Each account can read and change only its own properties, and the database enforces that on every table. You can download or delete your data in Settings at any time.',
   },
   {
     q: 'What do I need to get started?',
@@ -258,6 +258,9 @@ export default function HomePage() {
           <div className="flex items-center gap-2">
             <Building2 className="h-4 w-4 text-[var(--accent)]" />
             <span className="font-medium text-[var(--text-secondary)]">Property Tracker</span>
+            <span aria-hidden className="mx-1">·</span>
+            <Link href="/privacy" className="hover:text-[var(--text-primary)]">Privacy</Link>
+            <Link href="/terms" className="hover:text-[var(--text-primary)]">Terms</Link>
           </div>
           <p className="flex max-w-xl items-start gap-2 leading-relaxed">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
