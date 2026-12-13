@@ -13,7 +13,7 @@ import { Form1098Dialog } from '@/components/form-1098-dialog'
 import { QuickAddDialog } from '@/components/quick-add-dialog'
 import { scheduledYearFromBalance } from '@/lib/amortization'
 import { summarizeTransactions } from '@/lib/cashflow'
-import { CATEGORY_LABELS, KEY_CATEGORIES, type Transaction, type Mortgage, type YearlyMortgageSummary } from '@/lib/types'
+import { CATEGORY_LABELS, keyCategories, type Transaction, type Mortgage, type YearlyMortgageSummary } from '@/lib/types'
 import { formatUSD, formatDateShort, currentYear } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Property } from '@/lib/types'
@@ -65,7 +65,7 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
   const netCF              = totalIncome - totalExpenses
 
   const categories = new Set<string>(transactions.map((t) => t.category))
-  const missingKey  = (KEY_CATEGORIES as readonly string[]).filter((c) => !categories.has(c))
+  const missingKey  = keyCategories(!!mortgage).filter((c) => !categories.has(c))
 
   // What the required payments alone would do this year, starting from the 1098's beginning balance
   const scheduleTotals = mortgage && mortgageSummary

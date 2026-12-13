@@ -3,7 +3,16 @@ export const dynamic = 'force-dynamic'
 import { LoginForm } from './login-form'
 import { Building2 } from 'lucide-react'
 
-export default function LoginPage() {
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>
+}) {
+  const { error } = await searchParams
+  const linkError = error === 'link'
+    ? 'That link has expired or was already used. Request a new one below.'
+    : null
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-base)] px-4">
       <div className="w-full max-w-sm space-y-8">
@@ -16,7 +25,7 @@ export default function LoginPage() {
             Sign in to manage your rental property financials
           </p>
         </div>
-        <LoginForm />
+        <LoginForm initialError={linkError} />
       </div>
     </div>
   )

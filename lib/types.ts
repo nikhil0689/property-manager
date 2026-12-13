@@ -124,6 +124,11 @@ export const KEY_CATEGORIES = [
   'rental_income', 'mortgage_pi', 'water', 'sewer', 'property_tax', 'home_insurance',
 ] as const
 
+/** Categories a year needs to count as complete. A property bought with cash has no mortgage payment. */
+export function keyCategories(hasLoan = true): readonly string[] {
+  return hasLoan ? KEY_CATEGORIES : KEY_CATEGORIES.filter((c) => c !== 'mortgage_pi')
+}
+
 export interface Transaction {
   id: string
   property_id: string
@@ -171,10 +176,10 @@ export interface SaleScenario {
 
 export type YearStatus = 'complete' | 'partial' | 'empty'
 
-export function getYearStatus(transactions: Transaction[], year: number): YearStatus {
+export function getYearStatus(transactions: Transaction[], year: number, hasLoan = true): YearStatus {
   const yearTxns = transactions.filter((t) => t.year === year)
   if (!yearTxns.some((t) => !t.auto_generated)) return 'empty'
   const categories = new Set(yearTxns.map((t) => t.category))
-  const allPresent = (KEY_CATEGORIES as readonly TransactionCategory[]).every((c) => categories.has(c))
+  const allPresent = keyCategories(hasLoan).every((c) => categories.has(c as TransactionCategory))
   return allPresent ? 'complete' : 'partial'
 }
