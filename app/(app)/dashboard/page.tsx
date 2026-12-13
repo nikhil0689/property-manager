@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { getViewer } from '@/lib/viewer'
 import { DashboardClient } from './dashboard-client'
 import { ensureMortgageEntriesUpToDate } from '@/lib/mortgage-auto-gen'
 import { currentYear } from '@/lib/format'
@@ -15,13 +16,13 @@ export default async function DashboardPage({
   const year = yearParam ? parseInt(yearParam) : currentYear()
 
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+  const viewer = await getViewer(supabase)
+  if (!viewer) redirect('/login')
 
   const { data: propertiesData } = await supabase
     .from('properties')
     .select('*')
-    .eq('owner_uid', user.id)
+    .eq('owner_uid', viewer.ownerId)
     .order('created_at')
 
   if (!propertiesData?.length) redirect('/onboarding')
@@ -37,7 +38,8 @@ export default async function DashboardPage({
 
   const mortgage = (mortgages?.[0] ?? null) as Mortgage | null
 
-  if (mortgage) {
+  // The demo is read-only, so it never writes catch-up mortgage entries.
+  if (mortgage && !viewer.isDemo) {
     await ensureMortgageEntriesUpToDate(supabase, property.id, mortgage)
   }
 

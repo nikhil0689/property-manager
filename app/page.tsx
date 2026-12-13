@@ -67,7 +67,7 @@ const STEPS = [
 const FAQ = [
   {
     q: 'What is in the demo?',
-    a: 'A made-up owner with three rentals: a house bought in 2019 with a loan, a condo bought with cash, and a townhome bought in 2025. Each visitor gets a fresh copy, so feel free to add entries, enter a 1098 or delete things. Demo copies are cleared after a day.',
+    a: 'A made-up owner with three rentals: a house bought in 2019 with a loan, a condo bought with cash, and a townhome bought in 2025. You can open every page and form to see how the app works. The demo is view only, so nothing you enter is saved.',
   },
   {
     q: 'Is it free?',

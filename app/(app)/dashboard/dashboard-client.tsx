@@ -19,6 +19,7 @@ import { formatUSD, formatSignedUSD, formatUSDCompact, formatMonthYear, MONTHS, 
 import { keyCategories, type Transaction, type YearStatus, type YearlyMortgageSummary } from '@/lib/types'
 import type { Property, Mortgage } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { useViewOnly } from '@/components/view-only'
 
 interface Props {
   properties: Property[]
@@ -59,6 +60,7 @@ function signColor(v: number): string {
 }
 
 export function DashboardClient({ property, mortgage, transactions, yearStatuses, year, years, yearlySummaries, extraPrincipalTxns }: Props) {
+  const { blockIfDemo } = useViewOnly()
   const router = useRouter()
   const loanInputs = buildLoanInputs(mortgage, extraPrincipalTxns, yearlySummaries)
   const equity = computeCurrentEquity(property, mortgage, loanInputs)
@@ -191,6 +193,7 @@ export function DashboardClient({ property, mortgage, transactions, yearStatuses
 
   // Value modal handlers — the value is saved on the property so it sticks
   async function saveValue(next: CustomValue | null) {
+    if (blockIfDemo()) return
     setValueError(null)
     const { error } = await createClient()
       .from('properties')

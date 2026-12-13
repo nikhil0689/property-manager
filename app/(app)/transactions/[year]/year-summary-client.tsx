@@ -17,6 +17,7 @@ import { CATEGORY_LABELS, keyCategories, type Transaction, type Mortgage, type Y
 import { formatUSD, formatDateShort, currentYear } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Property } from '@/lib/types'
+import { useViewOnly } from '@/components/view-only'
 
 interface Props {
   property: Property
@@ -41,6 +42,7 @@ function sumByCategory(transactions: Transaction[], type: string) {
 }
 
 export function YearSummaryClient({ property, transactions, year, mortgage, mortgageSummary }: Props) {
+  const { blockIfDemo } = useViewOnly()
   const router = useRouter()
   const supabase = createClient()
 
@@ -96,6 +98,8 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
     .filter((t) => t.category === 'extra_principal')
 
   async function handleDelete() {
+
+    if (blockIfDemo()) { setDeleteTransaction(null); return }
     if (!deleteTransaction) return
     setDeleting(true)
     await supabase.from('transactions').delete().eq('id', deleteTransaction.id)

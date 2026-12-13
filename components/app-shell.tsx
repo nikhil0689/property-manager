@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, Suspense } from 'react'
+import { useRef, useState, Suspense } from 'react'
 import Link from 'next/link'
 import { usePathname, useSearchParams, useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
@@ -9,6 +9,7 @@ import {
   IconLogout, IconMenu2, IconX, IconBuildingEstate, IconChevronDown, IconFlask,
 } from '@tabler/icons-react'
 import { cn } from '@/lib/utils'
+import { ViewOnlyProvider, useViewOnly } from '@/components/view-only'
 import type { Property } from '@/lib/types'
 
 const NAV_ITEMS = [
@@ -123,29 +124,34 @@ function SidebarContent({
   )
 }
 
-// ── Demo banner: tells visitors this is sample data and how to leave ─────────
-function DemoBanner({ onExit }: { onExit: (next: string) => void }) {
+// ── Demo banner: tells visitors this is a view-only sample and how to leave ──
+// Leaving posts to /demo/exit, which clears the demo cookie.
+function DemoBanner() {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] text-[12px] sm:text-[13px] shrink-0 print:hidden">
       <span className="flex items-center gap-1.5 font-semibold text-[var(--accent)]">
         <IconFlask size={15} className="shrink-0" /> Demo
       </span>
       <span className="text-[var(--text-secondary)] min-w-0 flex-1 basis-[220px]">
-        Sample data for a made-up owner. Change anything you like: it&rsquo;s your own copy, cleared after a day.
+        A made-up owner with three rentals. Look around as much as you like: it&rsquo;s view only, so nothing you try is saved.
       </span>
       <span className="flex items-center gap-2 ml-auto">
-        <button
-          onClick={() => onExit('/login?mode=signup')}
-          className="rounded-md bg-[var(--accent)] px-2.5 py-1 font-semibold text-[#0F0E0D] hover:brightness-110 transition-all duration-150"
-        >
-          Create your account
-        </button>
-        <button
-          onClick={() => onExit('/')}
-          className="rounded-md border border-[var(--accent-border)] px-2.5 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150"
-        >
-          Exit demo
-        </button>
+        <form method="post" action="/demo/exit?next=signup" className="contents">
+          <button
+            type="submit"
+            className="rounded-md bg-[var(--accent)] px-2.5 py-1 font-semibold text-[#0F0E0D] hover:brightness-110 transition-all duration-150"
+          >
+            Create your account
+          </button>
+        </form>
+        <form method="post" action="/demo/exit" className="contents">
+          <button
+            type="submit"
+            className="rounded-md border border-[var(--accent-border)] px-2.5 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150"
+          >
+            Exit demo
+          </button>
+        </form>
       </span>
     </div>
   )
@@ -157,25 +163,29 @@ function AppShellInner({ properties, isDemo = false, children }: ShellProps) {
   const searchParams = useSearchParams()
   const router       = useRouter()
   const supabase     = createClient()
+  const { blockIfDemo } = useViewOnly()
 
   const [drawerOpen, setDrawerOpen] = useState(false)
 
   const propertyId      = searchParams.get('propertyId')
   const currentProperty = (propertyId ? properties.find((p) => p.id === propertyId) : null) ?? properties[0]
 
-  // Leaving the demo signs the visitor out of their demo copy.
-  async function signOutTo(next: string) {
+  const exitDemoForm = useRef<HTMLFormElement>(null)
+
+  async function handleSignOut() {
+    // Demo visitors aren't signed in; leaving clears the demo cookie instead.
+    if (isDemo) { exitDemoForm.current?.submit(); return }
     await supabase.auth.signOut()
-    router.push(next)
+    router.push('/login')
     router.refresh()
   }
 
-  function handleSignOut() {
-    return signOutTo(isDemo ? '/' : '/login')
-  }
-
   function navigateToProperty(id: string) {
-    if (id === '__add__') { router.push('/onboarding'); return }
+    if (id === '__add__') {
+      if (isDemo) { blockIfDemo(); return }
+      router.push('/onboarding')
+      return
+    }
     const current = searchParams.get('propertyId')
     if (id === current) return
     // Navigate to the current page section (e.g. /dashboard) with new property
@@ -208,7 +218,8 @@ function AppShellInner({ properties, isDemo = false, children }: ShellProps) {
 
       {/* ── Content column ────────────────────────────────────────────── */}
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden print:overflow-visible">
-        {isDemo && <DemoBanner onExit={signOutTo} />}
+        {isDemo && <DemoBanner />}
+        {isDemo && <form ref={exitDemoForm} method="post" action="/demo/exit" hidden />}
 
         {/* Top bar (hidden on lg+). Each page shows its own title, so the bar holds the brand and the property picker. */}
         <header className="lg:hidden relative flex items-center justify-between gap-3 px-4 h-14 bg-[var(--bg-surface)]/95 backdrop-blur border-b border-[var(--border)] shrink-0 z-30">
@@ -313,7 +324,9 @@ export function AppShell({ properties, isDemo, children }: ShellProps) {
         <div className="flex-1 overflow-auto">{children}</div>
       </div>
     }>
-      <AppShellInner properties={properties} isDemo={isDemo}>{children}</AppShellInner>
+      <ViewOnlyProvider isDemo={isDemo === true}>
+        <AppShellInner properties={properties} isDemo={isDemo}>{children}</AppShellInner>
+      </ViewOnlyProvider>
     </Suspense>
   )
 }

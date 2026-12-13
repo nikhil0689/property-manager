@@ -9,6 +9,7 @@ import { formatUSD } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { reportToCsv, type PropertyReport } from '@/lib/report'
 import type { Property } from '@/lib/types'
+import { useViewOnly } from '@/components/view-only'
 
 const BALANCE_SOURCE_LABEL: Record<PropertyReport['snapshot']['balanceSource'], string> = {
   statement: 'from your latest statement',
@@ -170,6 +171,7 @@ function ageLabel(months: number) {
 
 // Equity today, with no selling costs or tax: those stay on Sell Now.
 function EquitySection({ property, report }: { property: Property; report: PropertyReport }) {
+  const { blockIfDemo } = useViewOnly()
   const router = useRouter()
   const e = report.equity
   const est = e.estimate
@@ -180,6 +182,8 @@ function EquitySection({ property, report }: { property: Property; report: Prope
   const [error, setError] = useState<string | null>(null)
 
   async function save(value: number | null) {
+
+    if (blockIfDemo()) return
     setSaving(true)
     setError(null)
     const { error: err } = await createClient()

@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { INCOME_CATEGORIES, EXPENSE_CATEGORIES_USER, type Transaction, type TransactionType, type TransactionCategory, type EntryStyle } from '@/lib/types'
 import { currentYear } from '@/lib/format'
+import { useViewOnly } from '@/components/view-only'
 
 export interface QuickAddConfig {
   type?: TransactionType
@@ -37,6 +38,7 @@ function monthFirstStr(year: number, month: number): string {
 }
 
 export function QuickAddDialog({ open, propertyId, initialConfig, editTransaction, onClose, onSuccess, onDelete }: Props) {
+  const { blockIfDemo } = useViewOnly()
   const supabase = createClient()
   const isEditing = !!editTransaction
 
@@ -130,6 +132,8 @@ export function QuickAddDialog({ open, propertyId, initialConfig, editTransactio
   }
 
   async function handleSave() {
+
+    if (blockIfDemo()) return
     setError(null)
     const amt = parseFloat(amount)
     if (!amt || amt <= 0) { setError('Enter a valid amount.'); return }

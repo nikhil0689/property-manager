@@ -23,6 +23,7 @@ import {
 import { formatUSD, formatSignedUSD, formatDateShort, monthName, currentYear } from '@/lib/format'
 import type { Property } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { useViewOnly } from '@/components/view-only'
 
 interface Props {
   properties: Property[]
@@ -280,6 +281,7 @@ function InOutNet({ entries }: { entries: Transaction[] }) {
 // ── Page ─────────────────────────────────────────────────────────────────────
 
 export function TransactionsClient({ property, transactions, filterYear }: Props) {
+  const { blockIfDemo } = useViewOnly()
   const router   = useRouter()
   const supabase = createClient()
 
@@ -329,6 +331,8 @@ export function TransactionsClient({ property, transactions, filterYear }: Props
   const overlaps = useMemo(() => findOverlaps(transactions), [transactions])
 
   async function confirmDelete() {
+
+    if (blockIfDemo()) { setDeleteTransaction(null); return }
     if (!deleteTransaction) return
     setDeleting(true)
     await supabase.from('transactions').delete().eq('id', deleteTransaction.id)
