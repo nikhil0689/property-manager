@@ -29,13 +29,22 @@ export async function updateSession(request: NextRequest) {
 
   const { pathname } = request.nextUrl
 
-  if (!user && !pathname.startsWith('/login') && !pathname.startsWith('/auth')) {
+  // Pages anyone can open without signing in.
+  const isPublic =
+    pathname === '/' ||
+    pathname === '/opengraph-image' ||
+    pathname === '/robots.txt' ||
+    pathname.startsWith('/login') ||
+    pathname.startsWith('/auth')
+
+  if (!user && !isPublic) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return NextResponse.redirect(url)
   }
 
-  if (user && pathname === '/login') {
+  // Signed-in owners skip the home page and the sign-in page.
+  if (user && (pathname === '/' || pathname === '/login')) {
     const url = request.nextUrl.clone()
     url.pathname = '/dashboard'
     return NextResponse.redirect(url)
