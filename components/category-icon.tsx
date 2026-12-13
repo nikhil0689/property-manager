@@ -2,6 +2,7 @@ import {
   IconHomeDollar, IconCashBanknote, IconBuildingBank, IconDroplet, IconRipple,
   IconReceiptTax, IconShieldCheck, IconFlood, IconTools, IconHammer,
   IconSparkles, IconCertificate, IconBug, IconLock, IconReceipt, IconPigMoney,
+  IconBuildingCommunity, IconUserCog, IconBolt,
 } from '@tabler/icons-react'
 
 // One color and icon per category, used in lists, filters and pickers.
@@ -27,6 +28,9 @@ export const CATEGORY_ICONS: Record<string, CategoryIconConfig> = {
   home_warranty:       { bg: '#141228', color: '#7B74D4', Icon: IconCertificate },
   pest_control:        { bg: '#1E1408', color: '#A47840', Icon: IconBug },
   pmi:                 { bg: '#1C1B19', color: '#9A9488', Icon: IconLock },
+  hoa:                 { bg: '#10201E', color: '#5FB8A8', Icon: IconBuildingCommunity },
+  property_management: { bg: '#1E1424', color: '#B07FC4', Icon: IconUserCog },
+  utilities:           { bg: '#22200A', color: '#D4C24B', Icon: IconBolt },
   other:               { bg: '#1E1A14', color: '#8B8070', Icon: IconReceipt },
 }
 

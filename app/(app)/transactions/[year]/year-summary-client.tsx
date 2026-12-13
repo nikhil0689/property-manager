@@ -28,8 +28,8 @@ interface Props {
 }
 
 const OPERATING_EXPENSE_ORDER = [
-  'water', 'sewer', 'property_tax', 'home_insurance', 'flood_insurance',
-  'home_warranty', 'repairs', 'cleaning', 'pest_control', 'pmi', 'other',
+  'property_tax', 'home_insurance', 'flood_insurance', 'hoa', 'property_management',
+  'utilities', 'water', 'sewer', 'home_warranty', 'repairs', 'cleaning', 'pest_control', 'pmi', 'other',
 ]
 
 function sumByCategory(transactions: Transaction[], type: string) {

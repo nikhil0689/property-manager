@@ -78,6 +78,9 @@ export type TransactionCategory =
   | 'pest_control'
   | 'property_tax'
   | 'pmi'
+  | 'hoa'
+  | 'property_management'
+  | 'utilities'
   | 'other'
 
 export const CATEGORY_LABELS: Record<string, string> = {
@@ -96,6 +99,9 @@ export const CATEGORY_LABELS: Record<string, string> = {
   pest_control:        'Pest Control',
   property_tax:        'Property Tax',
   pmi:                 'PMI',
+  hoa:                 'HOA Dues',
+  property_management: 'Property Management',
+  utilities:           'Utilities',
   other:               'Other',
 }
 
@@ -106,6 +112,9 @@ export const INCOME_CATEGORIES: { value: TransactionCategory; label: string }[] 
 
 export const EXPENSE_CATEGORIES_USER: { value: TransactionCategory; label: string }[] = [
   { value: 'extra_principal',     label: 'Extra Principal' },
+  { value: 'hoa',                 label: 'HOA Dues' },
+  { value: 'property_management', label: 'Property Management' },
+  { value: 'utilities',           label: 'Utilities' },
   { value: 'water',               label: 'Water' },
   { value: 'sewer',               label: 'Sewer' },
   { value: 'home_warranty',       label: 'Home Warranty' },
@@ -120,8 +129,10 @@ export const EXPENSE_CATEGORIES_USER: { value: TransactionCategory; label: strin
   { value: 'other',               label: 'Other' },
 ]
 
+// The bills every rental has. Water, sewer and other utilities aren't here
+// because many owners don't pay them (the tenant or HOA does).
 export const KEY_CATEGORIES = [
-  'rental_income', 'mortgage_pi', 'water', 'sewer', 'property_tax', 'home_insurance',
+  'rental_income', 'mortgage_pi', 'property_tax', 'home_insurance',
 ] as const
 
 /** Categories a year needs to count as complete. A property bought with cash has no mortgage payment. */
