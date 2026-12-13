@@ -18,10 +18,10 @@ const TITLES: Record<Mode, string> = {
   forgot: 'Reset your password',
 }
 
-export function LoginForm({ initialError = null }: { initialError?: string | null }) {
+export function LoginForm({ initialError = null, initialMode = 'signin' }: { initialError?: string | null; initialMode?: Mode }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [mode, setMode] = useState<Mode>('signin')
+  const [mode, setMode] = useState<Mode>(initialMode)
   const [error, setError] = useState<string | null>(initialError)
   const [loading, setLoading] = useState(false)
   const [sent, setSent] = useState<null | 'confirm' | 'reset'>(null)
