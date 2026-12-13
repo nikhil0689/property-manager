@@ -271,6 +271,12 @@ Sale and report math (lib/report.ts, sell calculator):
   Depreciation: lib/depreciation.ts (27.5 yrs, mid-month, building
   share of price + closing costs, plus each improvement).
   0% capital gains ceilings by year: lib/tax.ts — update each fall.
+  Report equity (reportEquity): purchase price − loan balance, and
+  the owner's estimate (properties.current_value) − loan balance,
+  with the difference as appreciation. No selling costs or tax on the
+  report; those belong on Sell Now. The report saves the estimate
+  with today's date in current_value_date (same field the dashboard
+  uses), so no extra table or column.
 
 getYearScheduleTotals(mortgage, year, upToMonth?)
   Returns { interest, principal, endingBalance } for year.

@@ -62,7 +62,29 @@ describe('property report', () => {
     expect(r2.totals.principal).toBeCloseTo(200000 - r2.snapshot.loanBalance, 4)
   })
 
-  it('produces a CSV with a header, a row per year and a total', () => {
-    expect(reportToCsv(r).split('\n')).toHaveLength(1 + 3 + 1)
+  it('produces a CSV with a header, a row per year, a total and the equity lines', () => {
+    const lines = reportToCsv(r).split('\n')
+    expect(lines).toHaveLength(1 + 3 + 1 + 10)
+    expect(lines[5]).toBe('')
+    expect(lines).toContain('Equity at your estimate,' + r.equity.atEstimate!.toFixed(2))
+  })
+
+  it('shows equity at the purchase price and at the owner\'s estimate', () => {
+    const e = r.equity
+    expect(e.loanBalance).toBe(r.snapshot.loanBalance)
+    // purchase price − loan = down payment + principal paid when price = down + loan
+    expect(e.atPurchasePrice).toBeCloseTo(property.down_payment + r.snapshot.principalPaid, 4)
+    expect(e.atEstimate).toBeCloseTo(300000 - e.loanBalance, 4)
+    expect(e.appreciation).toBe(50000)
+    expect(e.appreciationPct).toBeCloseTo(20, 6)
+    expect(e.estimate).toEqual({ value: 300000, source: 'Appraisal', date: '2024-06-01' })
+  })
+
+  it('leaves the estimate empty until the owner enters one', () => {
+    const r3 = buildPropertyReport({ ...property, current_value: null, current_value_source: null, current_value_date: null }, mortgage, transactions, summaries, asOf)
+    expect(r3.equity.estimate).toBeNull()
+    expect(r3.equity.atEstimate).toBeNull()
+    expect(r3.equity.appreciation).toBeNull()
+    expect(r3.equity.atPurchasePrice).toBeCloseTo(250000 - r3.equity.loanBalance, 4)
   })
 })
