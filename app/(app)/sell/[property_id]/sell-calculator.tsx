@@ -17,7 +17,9 @@ import {
   RESIDENTIAL_LIFE_YEARS, type DepreciableAsset,
 } from '@/lib/depreciation'
 import { gainAtZeroRate, zeroRateCeiling } from '@/lib/tax'
-import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction } from '@/lib/types'
+import { STATE_TAX, stateInfo, defaultStateRate, guessStateFromAddress, stateRateHint } from '@/lib/state-tax'
+import { keepPeriod, compareKeepVsSell, keepDefaults, type KeepAssumptions } from '@/lib/keep-vs-sell'
+import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction, AmortizationEntry } from '@/lib/types'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -46,8 +48,8 @@ interface TaxState {
   estimatedIncome: number
   cgRate: number
   recaptureRate: number
-  includeStateTax: boolean
-  stateTaxRate: number
+  stateCode: string | null   // two-letter state, or null when not picked
+  stateTaxRate: number       // percent, applied to the whole gain; 0 = no state tax
   deprMode: 'total' | 'per_year'
   deprTotal: number
   deprPerYear: Record<number, number>
@@ -102,7 +104,7 @@ interface TaxResults {
   capitalGainsTax: number
   recaptureTax: number
   caGainTax: number
-  caRecaptureTax: number     // always 0 — CA has no separate recapture rate
+  caRecaptureTax: number     // always 0 — states tax the whole gain at one rate
   stateTax: number
   totalTax: number
   netCashBeforeTax: number
@@ -125,7 +127,7 @@ interface SellCalculatorProps {
 
 // ── Init helpers ──────────────────────────────────────────────────────────────
 
-function initTaxState(assets: DepreciableAsset[]): TaxState {
+function initTaxState(assets: DepreciableAsset[], address: string | null): TaxState {
   const today = new Date()
   const currentYear = today.getFullYear()
   const currentMonth = today.getMonth() + 1
@@ -145,8 +147,8 @@ function initTaxState(assets: DepreciableAsset[]): TaxState {
     estimatedIncome: 0,
     cgRate: 15,
     recaptureRate: 25,
-    includeStateTax: false,
-    stateTaxRate: 9.3,
+    stateCode: guessStateFromAddress(address),
+    stateTaxRate: defaultStateRate(guessStateFromAddress(address)),
     deprMode: 'per_year',
     deprTotal: formulaTotal,
     deprPerYear: perYear,
@@ -312,7 +314,7 @@ interface ProjectionYear {
   recaptureTax: number
   capitalGainsTax: number
   federalTax: number
-  caTax: number
+  stateTax: number
   totalTax: number
   netAfterTax: number
   saleGain: number
@@ -347,7 +349,7 @@ function computeProjectionYear(
   const taxableGain = salePrice - sellingCosts - adjustedBasis
 
   // BUG 3 FIX: store recaptureTax and capitalGainsTax separately for correct drill-down display
-  let recapturedAmount = 0, remainingGain = 0, recaptureTax = 0, capitalGainsTax = 0, federalTax = 0, caTax = 0
+  let recapturedAmount = 0, remainingGain = 0, recaptureTax = 0, capitalGainsTax = 0, federalTax = 0, stateTax = 0
 
   if (taxableGain > 0) {
     const isEstimate = taxState.activeTab === 'estimate'
@@ -365,14 +367,10 @@ function computeProjectionYear(
     }
     federalTax = recaptureTax + capitalGainsTax
 
-    if (isEstimate) {
-      caTax = taxableGain * CA_RATE
-    } else if (taxState.includeStateTax) {
-      caTax = taxableGain * (taxState.stateTaxRate / 100)
-    }
+    stateTax = taxableGain * stateRate(taxState)
   }
 
-  const totalTax = federalTax + caTax
+  const totalTax = federalTax + stateTax
   const netAfterTax = netBeforeTax - totalTax
   const saleGain = netAfterTax - totalInvested
 
@@ -380,7 +378,7 @@ function computeProjectionYear(
     year, n, salePrice, loanBalance, sellingCosts, netBeforeTax,
     accumulatedDepr, adjustedBasis, taxableGain,
     recapturedAmount, remainingGain, recaptureTax, capitalGainsTax,
-    federalTax, caTax, totalTax, netAfterTax, saleGain,
+    federalTax, stateTax, totalTax, netAfterTax, saleGain,
   }
 }
 
@@ -398,8 +396,51 @@ interface OperatingData {
   missingYears: number[]
 }
 
-// Estimate tab applies California's 9.3% bracket to the whole gain.
-const CA_RATE = 0.093
+// State tax: one rate on the whole gain (states have no separate recapture rate).
+function stateRate(taxState: TaxState): number {
+  return Math.max(0, taxState.stateTaxRate) / 100
+}
+
+function stateTaxLabel(taxState: TaxState): string {
+  const info = stateInfo(taxState.stateCode)
+  return info ? `${info.name} tax` : 'State tax'
+}
+
+// Federal rates used by the break-even search: the flat estimate rates, or the user's own.
+function federalRates(taxState: TaxState): { recapture: number; cg: number } {
+  return taxState.activeTab === 'custom'
+    ? { recapture: taxState.recaptureRate / 100, cg: taxState.cgRate / 100 }
+    : { recapture: 0.25, cg: 0.15 }
+}
+
+interface BreakEven {
+  loan: number              // pays off the loan and selling costs, nothing more
+  investment: number        // after tax, gets back everything you put in
+  investmentPreTax: number
+  profit50k: number         // after tax, $50,000 more than you put in
+}
+
+function breakEvenPrices(
+  form: FormState,
+  taxState: TaxState,
+  loanBalance: number,
+  totalInvested: number,
+  adjustedCostBasis: number,
+  depreciation: number,
+): BreakEven {
+  const pctRate = (form.listing_agent_pct + (form.seller_pays_buyers ? form.buyers_agent_pct : 0) + form.transfer_tax_pct) / 100
+  const safeRate = Math.min(pctRate, 0.99)
+  const fixed = form.title_escrow_fee + form.home_warranty_offer + form.buyer_credit + form.repair_credit +
+    form.cleaning + form.staging + form.presale_repairs + form.photography + form.landscaping + form.other_prep
+  const { recapture, cg } = federalRates(taxState)
+  const args = [loanBalance, totalInvested, adjustedCostBasis, depreciation, pctRate, fixed, recapture, cg, stateRate(taxState)] as const
+  return {
+    loan: (loanBalance + fixed) / (1 - safeRate),
+    investment: findAfterTaxBreakeven(0, ...args),
+    investmentPreTax: (loanBalance + totalInvested + fixed) / (1 - safeRate),
+    profit50k: findAfterTaxBreakeven(50000, ...args),
+  }
+}
 
 function computeTax(
   results: CalcResults,
@@ -438,9 +479,9 @@ function computeTax(
   let gainAt0pct: number
   let gainAt15pct: number
   let capitalGainsTax: number
-  let caGainTax: number
-  const caRecaptureTax = 0  // CA has no separate recapture rate
-  let stateTax: number
+  let caGainTax = 0
+  const caRecaptureTax = 0  // states tax the whole gain at one rate
+  let stateTax = 0
 
   if (isEstimate) {
     // Federal CG applies only to remaining gain after recapture
@@ -456,22 +497,16 @@ function computeTax(
       capitalGainsTax  = gainAt15pct * 0.15
     }
 
-    // CA taxes the full taxable gain as ordinary income — no separate recapture line
-    caGainTax = Math.max(0, taxableGain * CA_RATE)
-    stateTax  = caGainTax
   } else {
     // Tab B: user-supplied flat rates — CG applies to remaining gain after recapture
     gainAt0pct      = 0
     gainAt15pct     = remainingGain
     capitalGainsTax = Math.max(0, remainingGain * (taxState.cgRate / 100))
-    if (taxState.includeStateTax) {
-      const r   = taxState.stateTaxRate / 100
-      caGainTax = Math.max(0, taxableGain * r)  // full gain, single rate
-      stateTax  = caGainTax
-    } else {
-      caGainTax = 0; stateTax = 0
-    }
   }
+
+  // State: the whole taxable gain at the state rate — no separate recapture line
+  caGainTax = Math.max(0, taxableGain * stateRate(taxState))
+  stateTax  = caGainTax
 
   const totalTax = capitalGainsTax + recaptureTax + stateTax
 
@@ -528,8 +563,11 @@ function scenarioToTaxState(s: SaleScenario, base: TaxState): TaxState {
     estimatedIncome: base.estimatedIncome,
     cgRate:          s.cg_rate ?? 15,
     recaptureRate:   s.recapture_rate ?? 25,
-    includeStateTax: s.include_state_tax ?? false,
-    stateTaxRate:    s.state_tax_rate ?? 9.3,
+    // The rate is what counts; the state picker itself is not saved.
+    // Older scenarios on the estimate tab always applied 9.3%, whatever the flag said.
+    stateTaxRate:    s.include_state_tax
+      ? (s.state_tax_rate ?? 0)
+      : (s.use_custom_rates ? 0 : (s.state_tax_rate ?? 9.3)),
     deprMode:        (s.depreciation_entry_mode as 'total' | 'per_year') ?? 'per_year',
     deprTotal:       s.depreciation_total ?? base.deprTotal,
     deprPerYear:     rawPerYear
@@ -871,18 +909,20 @@ function generateReportText(
     D, r('Net cash before tax:', formatUSD(results.grossProceeds)),
   )
   if (taxState.includeTax && !taxResults.noTaxOwed) {
+    const fed = federalRates(taxState)
+    const stateLabel = stateTaxLabel(taxState)
     L.push(
       '',
       '  TAX BREAKDOWN',
       '  Federal Tax',
-      r(`  Recapture (${formatUSD(taxResults.recapturedAmount)} × 25%):`, neg(taxResults.recaptureTax)),
-      r(`  Capital gains (${formatUSD(taxResults.remainingGain)} × 15%):`, taxResults.capitalGainsTax > 0 ? neg(taxResults.capitalGainsTax) : '$0'),
+      r(`  Recapture (${formatUSD(taxResults.recapturedAmount)} × ${fed.recapture * 100}%):`, neg(taxResults.recaptureTax)),
+      r(`  Capital gains (${formatUSD(taxResults.gainAt15pct)} × ${fed.cg * 100}%):`, taxResults.capitalGainsTax > 0 ? neg(taxResults.capitalGainsTax) : '$0'),
       r('  Federal total:', neg(taxResults.recaptureTax + taxResults.capitalGainsTax)),
       '',
-      '  California Tax',
-      r(`  Ordinary income (${formatUSD(taxResults.taxableGain)} × 9.3%):`, neg(taxResults.caGainTax)),
-      '  (CA has no separate recapture rate)',
-      r('  CA total:', neg(taxResults.caGainTax)),
+      `  ${stateLabel}`,
+      taxState.stateTaxRate > 0
+        ? r(`  Whole gain (${formatUSD(taxResults.taxableGain)} × ${taxState.stateTaxRate}%):`, neg(taxResults.caGainTax))
+        : '  No state income tax on this gain',
       '',
       r('Total estimated tax:', neg(taxResults.totalTax)),
       r('Filing status:', taxState.filingStatus === 'MFJ' ? 'Married Filing Jointly' : 'Single / HOH'),
@@ -991,19 +1031,13 @@ function generateReportText(
     `  (${formatUSD(results.salePrice)} − ${formatUSD(results.allCosts)} − ${formatUSD(taxResults.adjustedCostBasis)})`,
   )
   {
-    const bePctRate = (form.listing_agent_pct + (form.seller_pays_buyers ? form.buyers_agent_pct : 0) + form.transfer_tax_pct) / 100
-    const beFixed = form.title_escrow_fee + form.home_warranty_offer + form.buyer_credit + form.repair_credit +
-                    form.cleaning + form.staging + form.presale_repairs + form.photography + form.landscaping + form.other_prep
-    const beRecapture = taxState.activeTab === 'custom' ? taxState.recaptureRate / 100 : 0.25
-    const beCg = taxState.activeTab === 'custom' ? taxState.cgRate / 100 : 0.15
-    const beState = taxState.includeStateTax ? (taxState.activeTab === 'custom' ? taxState.stateTaxRate / 100 : CA_RATE) : 0
-    const beArgs = [currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr, bePctRate, beFixed, beRecapture, beCg, beState] as const
-    const atInvestment = findAfterTaxBreakeven(0,     ...beArgs)
-    const at50k        = findAfterTaxBreakeven(50000, ...beArgs)
+    const be = breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr)
+    const atInvestment = be.investment
+    const at50k        = be.profit50k
     L.push(
       '', D, '',
       'BREAK-EVEN ANALYSIS (AFTER TAX)',
-      '  Sale prices needed to achieve each goal after federal and CA capital gains tax',
+      '  Sale prices needed to achieve each goal after federal and state tax',
       '',
       r('Cover loan + selling costs:', formatUSD(results.breakEvenLoan)),
       '  (no gain at this price — no tax owed)',
@@ -1136,30 +1170,36 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
               <p className="text-[10px] font-semibold tracking-[0.07em] uppercase text-[var(--text-muted)] mb-2">Federal Tax</p>
               <div className="pl-3 border-l-2 border-[var(--border-subtle)]">
                 <DocRow
-                  label={`Recapture (${formatUSD(taxResults.recapturedAmount)} × 25%)`}
+                  label={`Recapture (${formatUSD(taxResults.recapturedAmount)} × ${federalRates(taxState).recapture * 100}%)`}
                   value={`−${formatUSD(taxResults.recaptureTax)}`}
                   negative
                 />
                 <DocRow
-                  label={`Capital gains (${formatUSD(taxResults.remainingGain)} × 15%)`}
+                  label={`Capital gains (${formatUSD(taxResults.gainAt15pct)} × ${federalRates(taxState).cg * 100}%)`}
                   value={taxResults.capitalGainsTax > 0 ? `−${formatUSD(taxResults.capitalGainsTax)}` : '$0'}
                   negative={taxResults.capitalGainsTax > 0}
                 />
               </div>
               <DocSubtotal label="Federal total" value={`−${formatUSD(taxResults.recaptureTax + taxResults.capitalGainsTax)}`} negative />
             </div>
-            {/* CA */}
+            {/* State */}
             <div>
-              <p className="text-[10px] font-semibold tracking-[0.07em] uppercase text-[var(--text-muted)] mb-2">California Tax</p>
-              <div className="pl-3 border-l-2 border-[var(--border-subtle)]">
-                <DocRow
-                  label={`Ordinary income (${formatUSD(taxResults.taxableGain)} × 9.3%)`}
-                  value={`−${formatUSD(taxResults.caGainTax)}`}
-                  negative
-                />
-                <DocNote>CA applies one rate to full gain — no separate recapture rate</DocNote>
-              </div>
-              <DocSubtotal label="CA total" value={`−${formatUSD(taxResults.caGainTax)}`} negative />
+              <p className="text-[10px] font-semibold tracking-[0.07em] uppercase text-[var(--text-muted)] mb-2">{stateTaxLabel(taxState)}</p>
+              {taxState.stateTaxRate > 0 ? (
+                <>
+                  <div className="pl-3 border-l-2 border-[var(--border-subtle)]">
+                    <DocRow
+                      label={`Whole gain (${formatUSD(taxResults.taxableGain)} × ${taxState.stateTaxRate}%)`}
+                      value={`−${formatUSD(taxResults.caGainTax)}`}
+                      negative
+                    />
+                    <DocNote>States tax the whole gain at one rate, with no separate recapture rate</DocNote>
+                  </div>
+                  <DocSubtotal label="State total" value={`−${formatUSD(taxResults.caGainTax)}`} negative />
+                </>
+              ) : (
+                <DocNote>No state income tax on this gain</DocNote>
+              )}
             </div>
             {/* Total + filing */}
             <div className="pt-3 border-t-2 border-[var(--border)]">
@@ -1402,20 +1442,14 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
 
         {/* Break-Even */}
         {(() => {
-          const bePctRate = (form.listing_agent_pct + (form.seller_pays_buyers ? form.buyers_agent_pct : 0) + form.transfer_tax_pct) / 100
-          const beFixed = form.title_escrow_fee + form.home_warranty_offer + form.buyer_credit + form.repair_credit +
-                          form.cleaning + form.staging + form.presale_repairs + form.photography + form.landscaping + form.other_prep
-          const beRecapture = taxState.activeTab === 'custom' ? taxState.recaptureRate / 100 : 0.25
-          const beCg = taxState.activeTab === 'custom' ? taxState.cgRate / 100 : 0.15
-          const beState = taxState.includeStateTax ? (taxState.activeTab === 'custom' ? taxState.stateTaxRate / 100 : CA_RATE) : 0
-          const beArgs = [currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr, bePctRate, beFixed, beRecapture, beCg, beState] as const
-          const atInvestment = findAfterTaxBreakeven(0,     ...beArgs)
-          const at50k        = findAfterTaxBreakeven(50000, ...beArgs)
+          const be = breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr)
+          const atInvestment = be.investment
+          const at50k        = be.profit50k
           return (
             <>
               <DocSectionTitle>Break-Even Analysis (after tax)</DocSectionTitle>
               <p className="text-[11px] text-[var(--text-muted)] mb-3 leading-snug">
-                Sale prices needed to achieve each goal after paying federal and CA capital gains tax
+                Sale prices needed to achieve each goal after paying federal and state tax
               </p>
 
               {/* Row 1: Cover loan + costs — no gain = no tax, stays pre-tax */}
@@ -1464,6 +1498,51 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
   )
 }
 
+function StateTaxPicker({ taxState, onChange }: {
+  taxState: TaxState
+  onChange: (patch: Partial<TaxState>) => void
+}) {
+  const info = stateInfo(taxState.stateCode)
+  return (
+    <div>
+      <label className="text-[12px] font-medium text-[var(--text-secondary)] block mb-1.5">
+        State where you&apos;ll owe income tax
+      </label>
+      <div className="flex gap-2 items-start">
+        <select
+          value={taxState.stateCode ?? ''}
+          onChange={(e) => {
+            const code = e.target.value || null
+            onChange({ stateCode: code, stateTaxRate: defaultStateRate(code) })
+          }}
+          className="flex-1 min-w-0 bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2.5 py-2 text-[13px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-all"
+        >
+          <option value="">Pick a state…</option>
+          {STATE_TAX.map((st) => (
+            <option key={st.code} value={st.code}>{st.name}</option>
+          ))}
+        </select>
+        <div className="relative w-24 shrink-0">
+          <input
+            type="number"
+            min={0} max={20} step={0.1}
+            value={taxState.stateTaxRate}
+            onChange={(e) => onChange({ stateTaxRate: Math.min(20, Math.max(0, parseFloat(e.target.value) || 0)) })}
+            aria-label="State tax rate"
+            className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg pr-6 pl-2.5 py-2 text-[13px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-all text-right"
+          />
+          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-[12px]">%</span>
+        </div>
+      </div>
+      <p className={cn('text-[11px] mt-1.5 leading-snug', info ? 'text-[var(--text-muted)]' : 'text-[var(--accent)]')}>
+        {info
+          ? `${stateRateHint(info)} City or county income tax is not included.`
+          : 'Pick your state, or type your rate. No state tax is applied until you do.'}
+      </p>
+    </div>
+  )
+}
+
 function CapGainsTaxCard({
   results, taxState, taxResults, deprYears, property, capitalImprovementTxns, hasPrice,
   onTaxToggle, onTaxTabChange, onTaxStateChange,
@@ -1495,7 +1574,7 @@ function CapGainsTaxCard({
           <div>
             <p className="text-[15px] font-medium text-[var(--text-primary)]">Capital Gains Tax</p>
             <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-              See after-tax proceeds · Includes federal recapture + CA state
+              See after-tax proceeds · Includes federal recapture and state tax
             </p>
           </div>
         </div>
@@ -1581,6 +1660,7 @@ function CapGainsTaxCard({
                 </p>
               )}
             </div>
+            <StateTaxPicker taxState={taxState} onChange={onTaxStateChange} />
           </div>
 
           {/* Tab selector */}
@@ -1705,19 +1785,19 @@ function CapGainsTaxCard({
                       </span>
                     </div>
 
-                    {/* California tax */}
+                    {/* State tax */}
                     <div className="pt-2 mt-2 border-t border-[var(--border-subtle)]">
-                      <p className="text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-2">California Tax</p>
+                      <p className="text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-2">{stateTaxLabel(taxState)}</p>
                       <div className="flex justify-between mb-1">
                         <span className="text-[var(--text-secondary)]">
-                          Ordinary income (9.3%{hasPrice ? ` on ${formatUSD(taxResults.taxableGain)}` : ''})
+                          Whole gain ({taxState.stateTaxRate}%{hasPrice ? ` on ${formatUSD(taxResults.taxableGain)}` : ''})
                         </span>
                         <span className="text-[var(--negative)]/80 font-medium tabular-nums">
-                          {hasPrice ? `−${formatUSD(taxResults.caGainTax)}` : '—'}
+                          {hasPrice ? (taxResults.caGainTax > 0 ? `−${formatUSD(taxResults.caGainTax)}` : '$0') : '—'}
                         </span>
                       </div>
                       <p className="text-[11px] text-[var(--text-muted)] leading-snug">
-                        California taxes the full gain as ordinary income
+                        States tax the whole gain as ordinary income. Change the state or rate above.
                       </p>
                     </div>
 
@@ -1781,28 +1861,6 @@ function CapGainsTaxCard({
                   helper="Usually 25% for real estate. Cannot exceed your ordinary income tax rate."
                 />
               </div>
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <p className="text-[12px] font-medium text-[var(--text-secondary)]">Include state tax</p>
-                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug max-w-[200px]">
-                    California taxes capital gains as ordinary income. Check your state rate.
-                  </p>
-                </div>
-                <Toggle
-                  checked={taxState.includeStateTax}
-                  onChange={() => onTaxStateChange({ includeStateTax: !taxState.includeStateTax })}
-                />
-              </div>
-              {taxState.includeStateTax && (
-                <div>
-                  <label className="text-[12px] font-medium text-[var(--text-secondary)] block mb-2">State capital gains rate</label>
-                  <RateInput
-                    value={taxState.stateTaxRate}
-                    onChange={(v) => onTaxStateChange({ stateTaxRate: v })}
-                    max={20}
-                  />
-                </div>
-              )}
               {hasPrice && (
                 <>
                   <div className="rounded-lg bg-[var(--bg-elevated)] px-4 py-3 space-y-2 text-[13px]">
@@ -1824,10 +1882,10 @@ function CapGainsTaxCard({
                         {taxResults.capitalGainsTax > 0 ? `−${formatUSD(taxResults.capitalGainsTax)}` : '$0'}
                       </span>
                     </div>
-                    {taxState.includeStateTax && (
+                    {taxState.stateTaxRate > 0 && (
                       <div className="flex justify-between">
                         <span className="text-[var(--text-secondary)]">
-                          State ordinary income ({taxState.stateTaxRate}% on {formatUSD(taxResults.taxableGain)})
+                          {stateTaxLabel(taxState)} ({taxState.stateTaxRate}% on {formatUSD(taxResults.taxableGain)})
                         </span>
                         <span className="text-[var(--negative)] tabular-nums">−{formatUSD(taxResults.caGainTax)}</span>
                       </div>
@@ -1850,13 +1908,143 @@ function CapGainsTaxCard({
   )
 }
 
+// ── Keep renting vs sell now ─────────────────────────────────────────────────
+
+function signedUSD(n: number): string {
+  return `${n >= 0 ? '+' : '−'}${formatUSD(Math.abs(Math.round(n)))}`
+}
+
+function SmallNumberInput({ label, value, onChange, prefix, suffix, step = 1, max }: {
+  label: string
+  value: number
+  onChange: (v: number) => void
+  prefix?: string
+  suffix?: string
+  step?: number
+  max?: number
+}) {
+  return (
+    <label className="block">
+      <span className="text-[11px] text-[var(--text-muted)] block mb-1">{label}</span>
+      <span className="relative flex items-center">
+        {prefix && <span className="absolute left-2.5 text-[var(--text-muted)] text-[12px] pointer-events-none">{prefix}</span>}
+        <input
+          type="number"
+          min={0}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => {
+            const v = Math.max(0, parseFloat(e.target.value) || 0)
+            onChange(max !== undefined ? Math.min(max, v) : v)
+          }}
+          className={cn(
+            'w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg py-1.5 text-[13px] text-[var(--text-primary)] tabular-nums focus:outline-none focus:border-[var(--accent)] transition-all',
+            prefix ? 'pl-6' : 'pl-2.5',
+            suffix ? 'pr-12' : 'pr-2.5',
+          )}
+        />
+        {suffix && <span className="absolute right-2.5 text-[var(--text-muted)] text-[11px] pointer-events-none">{suffix}</span>}
+      </span>
+    </label>
+  )
+}
+
+function KeepVsSellPanel({ show, onToggle, a, onChange, basisYear }: {
+  show: boolean
+  onToggle: () => void
+  a: KeepAssumptions
+  onChange: (patch: Partial<KeepAssumptions>) => void
+  basisYear: number | null
+}) {
+  return (
+    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-5 py-4 mb-5">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <p className="text-[13px] font-medium text-[var(--text-primary)]">Keep renting it vs sell now</p>
+          <p className="text-[12px] text-[var(--text-muted)] mt-0.5 leading-snug max-w-[460px]">
+            Adds the rent you&apos;d collect and the costs you&apos;d pay until each sale year, and compares that with selling today and investing the cash.
+          </p>
+        </div>
+        <Toggle checked={show} onChange={onToggle} />
+      </div>
+      {show && (
+        <div className="mt-4 space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <SmallNumberInput label="Rent per month" prefix="$" value={a.monthlyRent} onChange={(v) => onChange({ monthlyRent: v })} step={50} />
+            <SmallNumberInput label="Costs per month, not the mortgage" prefix="$" value={a.monthlyCosts} onChange={(v) => onChange({ monthlyCosts: v })} step={25} />
+            <SmallNumberInput label="If sold, cash earns" suffix="%/yr" value={a.investReturnPct} onChange={(v) => onChange({ investReturnPct: v })} step={0.5} max={30} />
+            <SmallNumberInput label="Rent grows" suffix="%/yr" value={a.rentGrowthPct} onChange={(v) => onChange({ rentGrowthPct: v })} step={0.5} max={20} />
+            <SmallNumberInput label="Costs grow" suffix="%/yr" value={a.costGrowthPct} onChange={(v) => onChange({ costGrowthPct: v })} step={0.5} max={20} />
+          </div>
+          <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+            {basisYear
+              ? `Rent and costs start from your ${basisYear} records. Costs cover property tax, insurance, HOA, repairs and the like; mortgage interest and principal come from your loan schedule.`
+              : 'Enter your expected rent and costs. Costs cover property tax, insurance, HOA, repairs and the like; mortgage interest and principal come from your loan schedule.'}
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function KeepVsSellBreakdown({ year, saleCash, kv, investReturnPct }: {
+  year: number
+  saleCash: number
+  kv: { period: ReturnType<typeof keepPeriod>; keepValue: number; sellNowValue: number; advantage: number }
+  investReturnPct: number
+}) {
+  const p = kv.period
+  const line = (label: string, value: string, tone?: 'pos' | 'neg') => (
+    <div className="flex justify-between">
+      <span className="text-[var(--text-secondary)]">{label}</span>
+      <span className={cn('tabular-nums', tone === 'pos' && 'text-[var(--positive)]', tone === 'neg' && 'text-[var(--negative)]')}>{value}</span>
+    </div>
+  )
+  return (
+    <div className="mt-3 pt-3 border-t border-[var(--border-subtle)] space-y-1">
+      <p className="text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-2">
+        Keep it until {year} ({p.months} months) vs sell now
+      </p>
+      {line('Rent', `+${formatUSD(Math.round(p.rent))}`, 'pos')}
+      {line('− Costs', `−${formatUSD(Math.round(p.costs))}`, 'neg')}
+      {line('− Mortgage interest', `−${formatUSD(Math.round(p.interest))}`, 'neg')}
+      {line('− Principal you pay down', `−${formatUSD(Math.round(p.principal))}`, 'neg')}
+      {line('Cash while kept', signedUSD(p.netCashFlow), p.netCashFlow >= 0 ? 'pos' : 'neg')}
+      {line(`+ Cash from the ${year} sale`, formatUSD(saleCash))}
+      <div className="flex justify-between pt-1.5 border-t border-[var(--border-subtle)]">
+        <span className="font-medium text-[var(--text-secondary)]">Keep, then sell</span>
+        <span className="font-semibold tabular-nums text-[var(--text-primary)]">{formatUSD(Math.round(kv.keepValue))}</span>
+      </div>
+      {line(`Sell now, invested at ${investReturnPct}%/yr`, formatUSD(Math.round(kv.sellNowValue)))}
+      <div className="flex justify-between">
+        <span className="font-semibold text-[var(--text-secondary)]">{kv.advantage >= 0 ? 'Keeping comes out ahead by' : 'Selling now comes out ahead by'}</span>
+        <span className={cn('font-semibold tabular-nums', kv.advantage >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+          {formatUSD(Math.abs(Math.round(kv.advantage)))}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function KeepVsSellNote({ investReturnPct }: { investReturnPct: number }) {
+  return (
+    <div className="mt-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-4 py-3">
+      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+        Keep vs sell compares cash in hand at the end of each year, both after sale taxes. Keeping counts the later sale plus rent minus costs, interest and principal from now on. Selling now counts today&apos;s after-tax cash growing at {investReturnPct}%/yr. Monthly cash is not assumed to earn anything, and tax on rent or investment returns is not included.
+      </p>
+    </div>
+  )
+}
+
 // ── Future sale projections component ────────────────────────────────────────
 
 function FutureSaleProjections({
   form, taxState, results, taxResults, property,
   capitalImprovements, mortgage, currentLoanBalance, projPrices, onProjPricesChange,
-  onCopyProj, ctx,
+  onCopyProj, ctx, allTransactions,
 }: {
+  allTransactions: Transaction[]
   form: FormState
   taxState: TaxState
   ctx: SaleContext
@@ -1871,8 +2059,16 @@ function FutureSaleProjections({
   onCopyProj: (text: string) => void
 }) {
   const [expandedYear, setExpandedYear] = useState<number | null>(null)
-  const [showOppCost, setShowOppCost] = useState(false)
-  const [vooRate, setVooRate] = useState(7)
+  const [showKeep, setShowKeep] = useState(false)
+  const [keepA, setKeepA] = useState<KeepAssumptions>(() => {
+    const now = new Date()
+    const d = keepDefaults(allTransactions, now.getFullYear(), now.getMonth() + 1)
+    return { monthlyRent: d.monthlyRent, monthlyCosts: d.monthlyCosts, rentGrowthPct: 3, costGrowthPct: 3, investReturnPct: 7 }
+  })
+  const keepBasisYear = React.useMemo(() => {
+    const now = new Date()
+    return keepDefaults(allTransactions, now.getFullYear(), now.getMonth() + 1).basisYear
+  }, [allTransactions])
   const [projMode, setProjMode] = useState<'manual' | 'scenario'>('manual')
   const currentYear = new Date().getFullYear()
   const projYears = React.useMemo(
@@ -1897,13 +2093,12 @@ function FutureSaleProjections({
   const firstProfitRow = projRows.find((r) => r && r.saleGain > 0) ?? null
   const first50kRow = projRows.find((r) => r && r.saleGain >= 50000) ?? null
 
+  const schedule = React.useMemo(
+    () => (mortgage ? generateAmortizationSchedule(mortgage, ctx.loanInputs) : []),
+    [mortgage, ctx.loanInputs],
+  )
   // Loan paid-off year from schedule
-  const loanPayoffYear = React.useMemo(() => {
-    if (!mortgage) return null
-    const schedule = generateAmortizationSchedule(mortgage, ctx.loanInputs)
-    const lastEntry = schedule[schedule.length - 1]
-    return lastEntry ? lastEntry.year : null
-  }, [mortgage, ctx.loanInputs])
+  const loanPayoffYear = schedule.length ? schedule[schedule.length - 1].year : null
 
   const noProfitFound = anyEntered && !firstProfitRow
 
@@ -1930,9 +2125,13 @@ function FutureSaleProjections({
   const nowNetAfterTax = taxState.includeTax ? taxResults.netCashAfterTax : results.grossProceeds
   const nowSaleGain = nowNetAfterTax - results.totalInvested
 
-  // Opportunity cost: what selling now + investing at vooRate would yield in future year
-  function vooValue(year: number): number {
-    return nowNetAfterTax * Math.pow(1 + vooRate / 100, year - currentYear)
+  // Keep vs sell: always after tax on both sides, so the two paths compare fairly.
+  const currentMonth = new Date().getMonth() + 1
+  const sellNowCash = results.salePrice > 0 ? taxResults.netCashAfterTax : null
+  function keepFor(year: number, laterSaleCash: number) {
+    if (sellNowCash === null) return null
+    const period = keepPeriod(schedule, currentYear, currentMonth, year, keepA)
+    return { period, ...compareKeepVsSell(sellNowCash, laterSaleCash, period, keepA.investReturnPct) }
   }
 
   function generateProjCopyText(): string {
@@ -2034,6 +2233,14 @@ function FutureSaleProjections({
         ))}
       </div>
 
+      <KeepVsSellPanel
+        show={showKeep}
+        onToggle={() => setShowKeep((v) => !v)}
+        a={keepA}
+        onChange={(patch) => setKeepA((prev) => ({ ...prev, ...patch }))}
+        basisYear={keepBasisYear}
+      />
+
       {/* Market scenarios mode */}
       {projMode === 'scenario' && (
         <MarketScenarioProjections
@@ -2042,6 +2249,8 @@ function FutureSaleProjections({
           mortgage={mortgage}
           currentLoanBalance={currentLoanBalance}
           ctx={ctx}
+          defaultValue={form.sale_price || Number(property.current_value) || Math.round(currentLoanBalance * 1.4)}
+          keep={showKeep ? { a: keepA, schedule } : null}
         />
       )}
 
@@ -2133,36 +2342,10 @@ function FutureSaleProjections({
 
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
             <p className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Projected Outcomes</p>
-            <button
-              onClick={() => setShowOppCost((v) => !v)}
-              className={cn(
-                'flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium border transition-all duration-150',
-                showOppCost
-                  ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'
-                  : 'bg-transparent border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]',
-              )}
-            >
-              {showOppCost ? '✓' : '+'} vs investing proceeds
-            </button>
+            {showKeep && sellNowCash === null && (
+              <p className="text-[11px] text-[var(--accent)]">Enter today&apos;s sale price above to compare with selling now.</p>
+            )}
           </div>
-
-          {/* VOO rate input */}
-          {showOppCost && (
-            <div className="flex items-center gap-2 mb-3">
-              <span className="text-[11px] text-[var(--text-muted)]">Assumed investment return:</span>
-              <div className="flex items-center gap-1">
-                <input
-                  type="number"
-                  min={0}
-                  max={30}
-                  value={vooRate}
-                  onChange={(e) => setVooRate(Math.max(0, Math.min(30, parseFloat(e.target.value) || 0)))}
-                  className="w-14 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[12px] text-center text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-all"
-                />
-                <span className="text-[11px] text-[var(--text-muted)]">%/yr — for comparison only</span>
-              </div>
-            </div>
-          )}
 
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-[12px]">
@@ -2173,12 +2356,13 @@ function FutureSaleProjections({
                   <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Loan</th>
                   <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Recap</th>
                   <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">CG</th>
-                  <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">CA</th>
+                  <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">State</th>
                   <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">After tax</th>
                   <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Profit</th>
-                  {showOppCost && <>
-                    <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pl-4 pr-3">VOO equiv.</th>
-                    <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Diff</th>
+                  {showKeep && <>
+                    <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pl-4 pr-3">Cash while kept</th>
+                    <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Sell now, invested</th>
+                    <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Keep vs sell</th>
                   </>}
                 </tr>
               </thead>
@@ -2187,7 +2371,7 @@ function FutureSaleProjections({
                 {results.salePrice > 0 && (() => {
                   const nowRecap = taxState.includeTax ? taxResults.recaptureTax : 0
                   const nowCG = taxState.includeTax ? taxResults.capitalGainsTax : 0
-                  const nowCA = taxState.includeTax ? taxResults.caGainTax : 0
+                  const nowState = taxState.includeTax ? taxResults.caGainTax : 0
                   return (
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50">
                       <td className="py-2.5 pr-3 font-semibold text-[var(--text-secondary)]">Now</td>
@@ -2200,7 +2384,7 @@ function FutureSaleProjections({
                         {taxState.includeTax && nowCG > 0 ? `−${formatUSD(nowCG)}` : <span className="text-[var(--text-muted)]">$0</span>}
                       </td>
                       <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--negative)]">
-                        {taxState.includeTax && nowCA > 0 ? `−${formatUSD(nowCA)}` : <span className="text-[var(--text-muted)]">—</span>}
+                        {taxState.includeTax && nowState > 0 ? `−${formatUSD(nowState)}` : <span className="text-[var(--text-muted)]">—</span>}
                       </td>
                       <td className={cn('py-2.5 pr-3 text-right tabular-nums font-medium', nowNetAfterTax >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
                         {formatUSD(nowNetAfterTax)}
@@ -2208,8 +2392,9 @@ function FutureSaleProjections({
                       <td className={cn('py-2.5 text-right tabular-nums font-semibold', nowSaleGain >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
                         {nowSaleGain >= 0 ? '+' : ''}{formatUSD(nowSaleGain)}
                       </td>
-                      {showOppCost && <>
+                      {showKeep && <>
                         <td className="py-2.5 pl-4 pr-3 text-right tabular-nums text-[var(--text-muted)]">—</td>
+                        <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--text-muted)]">—</td>
                         <td className="py-2.5 text-right tabular-nums text-[var(--text-muted)]">—</td>
                       </>}
                     </tr>
@@ -2223,11 +2408,10 @@ function FutureSaleProjections({
                   const lastPopulated = projRows.slice(0, i).reverse().find((x) => x !== null) ?? null
                   const isSignFlip = !!(r && r.saleGain >= 0 && lastPopulated && lastPopulated.saleGain < 0)
                   const isExpanded = expandedYear === year
-                  const colSpan = showOppCost ? 10 : 8
+                  const colSpan = showKeep ? 11 : 8
 
-                  // Opportunity cost for this year
-                  const voo = r ? vooValue(year) : 0
-                  const diff = r ? r.netAfterTax - voo : 0
+                  // Keep renting until this year vs sell now and invest
+                  const kv = r && showKeep ? keepFor(year, r.netAfterTax) : null
 
                   return (
                     <React.Fragment key={year}>
@@ -2266,9 +2450,9 @@ function FutureSaleProjections({
                         <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--negative)]">
                           {r && r.capitalGainsTax > 0 ? `−${formatUSD(r.capitalGainsTax)}` : r ? <span className="text-[var(--text-muted)]">$0</span> : <span className="text-[var(--text-muted)]">—</span>}
                         </td>
-                        {/* CA */}
+                        {/* State */}
                         <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--negative)]">
-                          {r && r.caTax > 0 ? `−${formatUSD(r.caTax)}` : r ? <span className="text-[var(--text-muted)]">$0</span> : <span className="text-[var(--text-muted)]">—</span>}
+                          {r && r.stateTax > 0 ? `−${formatUSD(r.stateTax)}` : r ? <span className="text-[var(--text-muted)]">$0</span> : <span className="text-[var(--text-muted)]">—</span>}
                         </td>
                         <td className={cn('py-2.5 pr-3 text-right tabular-nums font-medium', r ? (r.netAfterTax >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]') : '')}>
                           {r ? formatUSD(r.netAfterTax) : <span className="text-[var(--text-muted)]">—</span>}
@@ -2276,13 +2460,17 @@ function FutureSaleProjections({
                         <td className={cn('py-2.5 text-right tabular-nums font-semibold', r ? (r.saleGain >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]') : '')}>
                           {r ? `${r.saleGain >= 0 ? '+' : ''}${formatUSD(r.saleGain)}` : <span className="text-[var(--text-muted)]">—</span>}
                         </td>
-                        {showOppCost && r ? <>
-                          <td className="py-2.5 pl-4 pr-3 text-right tabular-nums text-[var(--neutral)]">{formatUSD(Math.round(voo))}</td>
-                          <td className={cn('py-2.5 text-right tabular-nums font-semibold', diff >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
-                            {diff >= 0 ? '+' : '−'}{formatUSD(Math.abs(Math.round(diff)))}
+                        {showKeep && kv ? <>
+                          <td className={cn('py-2.5 pl-4 pr-3 text-right tabular-nums', kv.period.netCashFlow >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                            {signedUSD(kv.period.netCashFlow)}
                           </td>
-                        </> : showOppCost ? <>
+                          <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--neutral)]">{formatUSD(Math.round(kv.sellNowValue))}</td>
+                          <td className={cn('py-2.5 text-right tabular-nums font-semibold', kv.advantage >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                            {kv.advantage >= 0 ? 'Keep +' : 'Sell +'}{formatUSD(Math.abs(Math.round(kv.advantage)))}
+                          </td>
+                        </> : showKeep ? <>
                           <td className="py-2.5 pl-4 pr-3 text-right text-[var(--text-muted)]">—</td>
+                          <td className="py-2.5 pr-3 text-right text-[var(--text-muted)]">—</td>
                           <td className="py-2.5 text-right text-[var(--text-muted)]">—</td>
                         </> : null}
                       </tr>
@@ -2385,9 +2573,9 @@ function FutureSaleProjections({
                                   )}
                                   <div className="flex justify-between">
                                     <span className="text-[var(--text-secondary)]">
-                                      CA ordinary ({taxState.activeTab === 'custom' && taxState.includeStateTax ? taxState.stateTaxRate : 9.3}% × {formatUSD(r.taxableGain)})
+                                      {stateTaxLabel(taxState)} ({taxState.stateTaxRate}% × {formatUSD(r.taxableGain)})
                                     </span>
-                                    <span className="text-[var(--negative)] tabular-nums">−{formatUSD(r.caTax)}</span>
+                                    <span className="text-[var(--negative)] tabular-nums">−{formatUSD(r.stateTax)}</span>
                                   </div>
                                   <div className="flex justify-between pt-1.5 border-t border-[var(--border-subtle)]">
                                     <span className="font-semibold text-[var(--text-secondary)]">Total tax</span>
@@ -2407,20 +2595,7 @@ function FutureSaleProjections({
                                     {r.saleGain >= 0 ? '+' : ''}{formatUSD(r.saleGain)}
                                   </span>
                                 </div>
-                                {showOppCost && (
-                                  <div className="flex justify-between pt-1.5 border-t border-[var(--border-subtle)]">
-                                    <span className="text-[var(--text-secondary)]">VOO equivalent ({vooRate}%/yr)</span>
-                                    <span className="tabular-nums text-[var(--neutral)]">{formatUSD(Math.round(voo))}</span>
-                                  </div>
-                                )}
-                                {showOppCost && (
-                                  <div className="flex justify-between">
-                                    <span className="text-[var(--text-secondary)]">Holding vs investing</span>
-                                    <span className={cn('font-semibold tabular-nums', diff >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
-                                      {diff >= 0 ? '+' : '−'}{formatUSD(Math.abs(Math.round(diff)))}
-                                    </span>
-                                  </div>
-                                )}
+                                {kv && <KeepVsSellBreakdown year={year} saleCash={r.netAfterTax} kv={kv} investReturnPct={keepA.investReturnPct} />}
                               </div>
                             </div>
                           </td>
@@ -2433,14 +2608,8 @@ function FutureSaleProjections({
             </table>
           </div>
 
-          {/* Opportunity cost note */}
-          {showOppCost && (
-            <div className="mt-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-4 py-3">
-              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                Opportunity cost comparison assumes you sell today, pay tax, and invest net proceeds at {vooRate}%/year. Does not account for rental income foregone or future appreciation. For decision-making reference only.
-              </p>
-            </div>
-          )}
+          {/* Keep vs sell note */}
+          {showKeep && <KeepVsSellNote investReturnPct={keepA.investReturnPct} />}
 
           {/* Milestone callouts */}
           <div className="mt-6 space-y-2">
@@ -2574,19 +2743,29 @@ function RateSliderInput({ label, value, onChange }: { label: string; value: num
 }
 
 function MarketScenarioProjections({
-  form, taxState, mortgage, currentLoanBalance, ctx,
+  form, taxState, mortgage, ctx, defaultValue, keep,
 }: {
   form: FormState
   taxState: TaxState
   mortgage: Mortgage | null
   currentLoanBalance: number
   ctx: SaleContext
+  defaultValue: number
+  keep: { a: KeepAssumptions; schedule: AmortizationEntry[] } | null
 }) {
   const thisYear = new Date().getFullYear()
+  const thisMonth = new Date().getMonth() + 1
+  // Keep vs sell inside one scenario: selling "now" is this year's row.
+  function keepAdvantage(rows: ScenarioRow[], r: ScenarioRow): number | null {
+    if (!keep || r.year === thisYear) return null
+    const now = rows[0]
+    const period = keepPeriod(keep.schedule, thisYear, thisMonth, r.year, keep.a)
+    return compareKeepVsSell(now.netAfterTax, r.netAfterTax, period, keep.a.investReturnPct).advantage
+  }
   const [bearRate, setBearRate] = useState(1.5)
   const [baseRate, setBaseRate] = useState(3.0)
   const [bullRate, setBullRate] = useState(5.0)
-  const [startingValue, setStartingValue] = useState(() => Math.round(currentLoanBalance * 1.4))
+  const [startingValue, setStartingValue] = useState(() => Math.round(defaultValue))
   const [startingInput, setStartingInput] = useState('')
   const [activeTab, setActiveTab] = useState<'bear' | 'base' | 'bull'>('base')
   const [compareYear, setCompareYear] = useState(thisYear + 4)
@@ -2681,10 +2860,12 @@ function MarketScenarioProjections({
                 <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Tax</th>
                 <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">After Tax</th>
                 <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Profit</th>
+                {keep && <th className="text-right pb-2 pl-3 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Keep vs sell now</th>}
               </tr>
             </thead>
             <tbody>
               {activeScenario.rows.map((r) => {
+                const adv = keepAdvantage(activeScenario.rows, r)
                 const isFirstProfit = firstProfit?.year === r.year
                 const isFirst50k = first50k?.year === r.year
                 return (
@@ -2712,6 +2893,11 @@ function MarketScenarioProjections({
                     <td className={cn('py-2.5 text-right tabular-nums font-semibold', r.profit >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
                       {r.profit >= 0 ? '+' : ''}{formatUSD(r.profit)}
                     </td>
+                    {keep && (
+                      <td className={cn('py-2.5 pl-3 text-right tabular-nums font-semibold', adv === null ? 'text-[var(--text-muted)]' : adv >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                        {adv === null ? '—' : `${adv >= 0 ? 'Keep +' : 'Sell +'}${formatUSD(Math.abs(Math.round(adv)))}`}
+                      </td>
+                    )}
                   </tr>
                 )
               })}
@@ -2770,11 +2956,13 @@ function MarketScenarioProjections({
                 <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">Price</th>
                 <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] pr-3">After Tax</th>
                 <th className="text-right pb-2 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Profit</th>
+                {keep && <th className="text-right pb-2 pl-3 text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">Keep vs sell now</th>}
               </tr>
             </thead>
             <tbody>
               {SCENARIO_DEFS.map(({ label, dotColor }, i) => {
                 const r = compareRowByScenario[i]
+                const adv = r ? keepAdvantage(scenarios[i].rows, r) : null
                 return (
                   <tr key={label} className="border-b border-[var(--border-subtle)] last:border-0">
                     <td className="py-2.5 pr-3">
@@ -2792,6 +2980,11 @@ function MarketScenarioProjections({
                     <td className={cn('py-2.5 text-right tabular-nums font-semibold', r && r.profit >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
                       {r ? `${r.profit >= 0 ? '+' : ''}${formatUSD(r.profit)}` : '—'}
                     </td>
+                    {keep && (
+                      <td className={cn('py-2.5 pl-3 text-right tabular-nums font-semibold', adv === null ? 'text-[var(--text-muted)]' : adv >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
+                        {adv === null ? '—' : `${adv >= 0 ? 'Keep +' : 'Sell +'}${formatUSD(Math.abs(Math.round(adv)))}`}
+                      </td>
+                    )}
                   </tr>
                 )
               })}
@@ -2808,6 +3001,90 @@ function MarketScenarioProjections({
 
       <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
         ⚠ Projections use current selling costs and tax settings. Loan balances from amortization schedule (December of each year). Consult a CPA before selling.
+      </p>
+      {keep && <KeepVsSellNote investReturnPct={keep.a.investReturnPct} />}
+    </div>
+  )
+}
+
+// ── Home value range ─────────────────────────────────────────────────────────
+
+interface ValueOutcome {
+  label: string
+  price: number
+  cash: number      // cash at closing (after tax when tax is on)
+  tax: number
+  profit: number    // cash − everything put in
+}
+
+function RangePriceInput({ label, value, auto, onChange, onReset, autoLabel }: {
+  label: string
+  value: number
+  auto: boolean
+  onChange: (v: number) => void
+  onReset: () => void
+  autoLabel: string
+}) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between mb-1">
+        <span className="text-[12px] font-medium text-[var(--text-secondary)]">{label}</span>
+        {auto ? (
+          <span className="text-[10px] font-medium text-[var(--accent)] bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded px-1.5 py-0.5">{autoLabel}</span>
+        ) : (
+          <button onClick={onReset} className="text-[10px] text-[var(--text-muted)] hover:text-[var(--accent)] transition-colors">Reset</button>
+        )}
+      </div>
+      <MoneyInput value={value} onChange={onChange} />
+    </div>
+  )
+}
+
+function ValueRangeCard({ outcomes, breakEven, afterTax }: {
+  outcomes: ValueOutcome[]
+  breakEven: number
+  afterTax: boolean
+}) {
+  if (outcomes.length !== 3) return null
+  const tone = (n: number) => (n >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')
+  return (
+    <div className="mb-4 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-6 py-5 print:border-0 print:px-4">
+      <div className="flex items-baseline justify-between mb-3 gap-3 flex-wrap">
+        <p className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">If the home sells for</p>
+        <p className="text-[12px] text-[var(--text-muted)]">
+          Break even after tax at <span className="font-medium text-[var(--text-secondary)]">~{formatUSD(breakEven)}</span>
+        </p>
+      </div>
+      <div className="grid grid-cols-[auto_1fr_1fr_1fr] gap-x-4 gap-y-2 text-[13px] items-baseline">
+        <span />
+        {outcomes.map((o) => (
+          <span key={o.label} className={cn('text-right text-[11px] font-semibold tracking-[0.06em] uppercase', o.label === 'Likely' ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')}>
+            {o.label}
+          </span>
+        ))}
+        <span className="text-[var(--text-secondary)]">Sale price</span>
+        {outcomes.map((o) => (
+          <span key={o.label} className="text-right tabular-nums text-[var(--text-primary)]">{formatUSD(o.price)}</span>
+        ))}
+        {afterTax && <>
+          <span className="text-[var(--text-secondary)]">Tax</span>
+          {outcomes.map((o) => (
+            <span key={o.label} className="text-right tabular-nums text-[var(--negative)]">{o.tax > 0 ? `−${formatUSD(o.tax)}` : '$0'}</span>
+          ))}
+        </>}
+        <span className="text-[var(--text-secondary)]">{afterTax ? 'Cash after tax' : 'Cash before tax'}</span>
+        {outcomes.map((o) => (
+          <span key={o.label} className={cn('text-right tabular-nums font-medium', tone(o.cash))}>{formatUSD(o.cash)}</span>
+        ))}
+        <span className="font-semibold text-[var(--text-primary)]">Profit</span>
+        {outcomes.map((o) => (
+          <span key={o.label} className={cn('text-right tabular-nums font-semibold', tone(o.profit))}>
+            {o.profit >= 0 ? '+' : '−'}{formatUSD(Math.abs(o.profit))}
+          </span>
+        ))}
+      </div>
+      <p className="text-[11px] text-[var(--text-muted)] leading-snug mt-3">
+        Profit is the cash left after everything you put in: down payment, closing costs, improvements and principal paid. Rent and costs while you owned it are in Section 3 below.
       </p>
     </div>
   )
@@ -2828,7 +3105,7 @@ export function SellCalculator({
 
   const [form, setForm]       = useState<FormState>(DEFAULT_FORM)
   const [taxState, setTaxState] = useState<TaxState>(() =>
-    initTaxState(depreciableAssets(property, capitalImprovementTxns)),
+    initTaxState(depreciableAssets(property, capitalImprovementTxns), property.address),
   )
   const [scenarios, setScenarios]   = useState<SaleScenario[]>(initialScenarios)
   const [saveOpen, setSaveOpen]     = useState(false)
@@ -2842,6 +3119,9 @@ export function SellCalculator({
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null)
   const [salePriceFocused, setSalePriceFocused] = useState(false)
   const [projPrices, setProjPrices] = useState<Record<number, number>>({})
+  // Low and high home values; null follows the likely price at −5% / +5%.
+  const [rangeLow, setRangeLow]   = useState<number | null>(null)
+  const [rangeHigh, setRangeHigh] = useState<number | null>(null)
   const [projToastVisible, setProjToastVisible] = useState(false)
 
   const originalLoanBalance = mortgage?.original_balance ?? 0
@@ -3016,6 +3296,28 @@ export function SellCalculator({
   const fixedCosts = form.title_escrow_fee + form.home_warranty_offer + form.buyer_credit + form.repair_credit +
                      form.cleaning + form.staging + form.presale_repairs + form.photography + form.landscaping + form.other_prep
   const breakEvenPreview = Math.round((currentLoanBalance + fixedCosts) / (1 - Math.min(pctRate, 0.99)))
+  const breakEven = useMemo(
+    () => breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr),
+    [form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr],
+  )
+
+  // Low / likely / high: the same sale run at three prices.
+  const lowPrice  = rangeLow  ?? Math.round((form.sale_price * 0.95) / 1000) * 1000
+  const highPrice = rangeHigh ?? Math.round((form.sale_price * 1.05) / 1000) * 1000
+  const rangeOutcomes = useMemo((): ValueOutcome[] => {
+    if (!hasPrice) return []
+    return [
+      { label: 'Low', price: lowPrice },
+      { label: 'Likely', price: form.sale_price },
+      { label: 'High', price: highPrice },
+    ].map(({ label, price }) => {
+      const f = { ...form, sale_price: price, buyer_credit: buyerCreditIsAuto ? price * 0.01 : form.buyer_credit }
+      const r = compute(f, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets)
+      const t = computeTax(r, taxState, effectiveDepr)
+      const cash = taxState.includeTax ? t.netCashAfterTax : r.grossProceeds
+      return { label, price, cash, tax: taxState.includeTax ? t.totalTax : 0, profit: cash - r.totalInvested }
+    })
+  }, [hasPrice, lowPrice, highPrice, form, buyerCreditIsAuto, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, taxState, effectiveDepr])
 
   async function handleSave() {
     if (!saveName.trim()) return
@@ -3043,7 +3345,7 @@ export function SellCalculator({
       cg_rate:                 taxState.cgRate,
       recapture_rate:          taxState.recaptureRate,
       state_tax_rate:          taxState.stateTaxRate,
-      include_state_tax:       taxState.includeStateTax,
+      include_state_tax:       taxState.stateTaxRate > 0,
       depreciation_entry_mode: taxState.deprMode,
       depreciation_total:      taxState.deprMode === 'total' ? taxState.deprTotal : null,
       depreciation_per_year:   perYearForDb,
@@ -3068,7 +3370,7 @@ export function SellCalculator({
   }
 
   function loadScenario(s: SaleScenario) {
-    const base = initTaxState(deprAssets)
+    const base = { ...initTaxState(deprAssets, property.address), stateCode: taxState.stateCode }
     setForm(scenarioToForm(s))
     setTaxState(scenarioToTaxState(s, base))
     setBuyerCreditIsAuto(false)
@@ -3271,12 +3573,48 @@ export function SellCalculator({
               </span>
             </div>
 
-            {/* Break-even line */}
-            <p className="text-[12px] text-[var(--text-muted)]">
-              Break-even: need at least{' '}
-              <span className="text-[var(--text-secondary)] font-medium">{formatUSD(breakEvenPreview)}</span>
-              {' '}to cover loan + selling costs
-            </p>
+            {/* Low / high around the likely price */}
+            {hasPrice && (
+              <div className="grid grid-cols-2 gap-3 mb-4">
+                <RangePriceInput
+                  label="Low"
+                  value={lowPrice}
+                  auto={rangeLow === null}
+                  onChange={setRangeLow}
+                  onReset={() => setRangeLow(null)}
+                  autoLabel="Auto · −5%"
+                />
+                <RangePriceInput
+                  label="High"
+                  value={highPrice}
+                  auto={rangeHigh === null}
+                  onChange={setRangeHigh}
+                  onReset={() => setRangeHigh(null)}
+                  autoLabel="Auto · +5%"
+                />
+              </div>
+            )}
+
+            {/* Break-even */}
+            <div className="rounded-lg bg-[var(--bg-elevated)] px-4 py-3 space-y-1.5">
+              <div className="flex justify-between items-baseline gap-3">
+                <span className="text-[12px] text-[var(--text-secondary)]">Get back everything you put in, after tax</span>
+                <span className={cn(
+                  'text-[14px] font-semibold tabular-nums shrink-0',
+                  hasPrice && form.sale_price >= breakEven.investment ? 'text-[var(--positive)]' : 'text-[var(--text-primary)]',
+                )}>
+                  ~{formatUSD(breakEven.investment)}
+                </span>
+              </div>
+              <div className="flex justify-between items-baseline gap-3">
+                <span className="text-[12px] text-[var(--text-muted)]">Pay off the loan and selling costs</span>
+                <span className="text-[12px] text-[var(--text-secondary)] tabular-nums shrink-0">{formatUSD(breakEvenPreview)}</span>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)] leading-snug pt-0.5">
+                What you put in: down payment, closing costs, improvements and principal paid, {formatUSD(results.totalInvested)} so far.
+                {!taxState.includeTax && ' The after-tax price uses the tax settings below even while they are hidden.'}
+              </p>
+            </div>
           </div>
 
           {/* ── Agent commissions ── */}
@@ -3515,6 +3853,8 @@ export function SellCalculator({
           {!hasPrice ? (
             <EmptyStatePanel />
           ) : (
+            <>
+            <ValueRangeCard outcomes={rangeOutcomes} breakEven={breakEven.investment} afterTax={taxState.includeTax} />
             <SaleReport
               results={results}
               taxResults={taxResults}
@@ -3527,6 +3867,7 @@ export function SellCalculator({
               operatingData={operatingData}
               originalLoanBalance={originalLoanBalance}
             />
+            </>
           )}
         </div>
       </div>
@@ -3544,6 +3885,7 @@ export function SellCalculator({
         currentLoanBalance={currentLoanBalance}
         projPrices={projPrices}
         onProjPricesChange={setProjPrices}
+        allTransactions={allTransactions}
         onCopyProj={(text) => {
           navigator.clipboard.writeText(text).then(() => {
             setProjToastVisible(true)

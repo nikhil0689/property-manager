@@ -649,19 +649,33 @@ Accessible via "Sell Now" button in dashboard top bar.
     Just cover the loan
     Recover total investment
     Recover investment + $50k
+  The after-tax "recover total investment" price is also shown at the top,
+  in the Sale Price card.
+
+#### Home value range
+  Low and high prices next to the likely (main) sale price. They follow the
+  likely price at −5% / +5% until the user types one (Reset goes back).
+  A card above the report runs the same sale at all three prices: sale
+  price, tax, cash at closing and profit over everything put in.
+  Not saved with scenarios.
 
 #### Tax tab (optional, toggled on/off)
 Two sub-tabs: Estimate (auto rates) vs Custom (manual).
 
-  Estimate mode:
+  Both modes:
     Filing status: Married / Single selector
     Estimated taxable income: used to determine 0% CG room
-    CA state tax checkbox (9.3% flat on full gain)
+    State picker (lib/state-tax.ts: all 50 states + DC) and a state rate %.
+      Picking a state fills its flat rate, or its top rate where rates are
+      graduated, or 0% where it has no income tax; the user can edit the rate.
+      The state is guessed from the property address. The rate applies to the
+      whole taxable gain (states have no separate recapture rate). 0% = none.
+      Saved scenarios keep the rate (state_tax_rate, include_state_tax = rate > 0),
+      not the state. Older estimate-tab scenarios load at their saved 9.3%.
 
-  Custom mode:
+  Custom mode adds:
     Capital gains rate %
     Depreciation recapture rate %
-    State tax rate % with enable toggle
 
   Depreciation section:
     Toggle: "Total" or "Per Year" entry
@@ -689,6 +703,21 @@ Two sub-tabs: Estimate (auto rates) vs Custom (manual).
   year-end, net before tax, accumulated depreciation,
   tax (federal + state), net after tax, gain on investment.
   Rows are saved to sale_scenarios.projection_prices (jsonb).
+
+#### Keep renting vs sell now (lib/keep-vs-sell.ts)
+  Toggle above the projections. Inputs: rent per month, costs per month (not
+  the mortgage), rent and cost growth per year, and what the cash from selling
+  now could earn per year. Rent and costs start from the last full year of
+  transactions (income and operating expenses ÷ 12).
+  For each projected sale year (end of December):
+    Cash while kept = rent − costs − mortgage interest − principal paid,
+                      for the months after this one (interest and principal
+                      from the amortization schedule)
+    Keep, then sell = after-tax cash from that year's sale + cash while kept
+    Sell now        = today's after-tax sale cash × (1 + return)^(months/12)
+    Keep vs sell    = Keep, then sell − Sell now
+  In market-scenario mode, "now" is the scenario's current-year row.
+  Monthly cash earns nothing, and tax on rent or investment returns is ignored.
 
 #### Saved scenarios
   User can save a named scenario (name + all form state).
