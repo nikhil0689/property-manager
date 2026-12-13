@@ -182,7 +182,9 @@ const DEFAULT_FORM: FormState = {
   listing_agent_pct: 3.0,
   buyers_agent_pct: 3.0,
   seller_pays_buyers: true,
-  transfer_tax_pct: 0.11,
+  // Transfer tax depends on the state, county and city, so it starts at 0 and
+  // the owner sets theirs (it's remembered from their last saved scenario).
+  transfer_tax_pct: 0,
   title_escrow_fee: 2500,
   home_warranty_offer: 0,
   buyer_credit: 0,
@@ -193,6 +195,16 @@ const DEFAULT_FORM: FormState = {
   photography: 300,
   landscaping: 0,
   other_prep: 0,
+}
+
+/** The starting form: defaults, with the last saved scenario's transfer tax and title fee. */
+function initialForm(last?: Pick<SaleScenario, 'transfer_tax_pct' | 'title_escrow_fee'>): FormState {
+  if (!last) return DEFAULT_FORM
+  return {
+    ...DEFAULT_FORM,
+    transfer_tax_pct: Number(last.transfer_tax_pct) || 0,
+    title_escrow_fee: Number(last.title_escrow_fee) || 0,
+  }
 }
 
 function compute(
@@ -3100,7 +3112,9 @@ export function SellCalculator({
   const { blockIfDemo } = useViewOnly()
   const supabase = createClient()
 
-  const [form, setForm]       = useState<FormState>(DEFAULT_FORM)
+  // Start from the closing costs the owner set last time for this property, so
+  // their county's transfer tax and their title quote carry over.
+  const [form, setForm]       = useState<FormState>(() => initialForm(initialScenarios[0]))
   const [taxState, setTaxState] = useState<TaxState>(() =>
     initTaxState(depreciableAssets(property, capitalImprovementTxns), property.address),
   )
@@ -3700,7 +3714,7 @@ export function SellCalculator({
             <div className="mb-4">
               <div className="flex items-baseline justify-between mb-1">
                 <label className="text-[12px] font-medium text-[var(--text-secondary)]">Transfer tax</label>
-                <span className="text-[11px] text-[var(--text-muted)]">Varies by county and city</span>
+                <span className="text-[11px] text-[var(--text-muted)]">Set by your state, county and city</span>
               </div>
               <div className="flex items-center gap-3 mb-1">
                 <input
@@ -3724,6 +3738,11 @@ export function SellCalculator({
               <p className="text-[11px] text-[var(--text-muted)]">
                 {hasPrice ? formatUSD(results.transferTax) : '—'}
               </p>
+              {form.transfer_tax_pct === 0 && (
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  Some places charge none. Check your county&rsquo;s rate and enter it here.
+                </p>
+              )}
             </div>
 
             {/* Two-column: title & home warranty */}
@@ -3731,6 +3750,7 @@ export function SellCalculator({
               <div>
                 <label className="text-[12px] font-medium text-[var(--text-secondary)] block mb-1.5">Title &amp; escrow</label>
                 <MoneyInput value={form.title_escrow_fee} onChange={(v) => set('title_escrow_fee', v)} />
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">Rough estimate. A title or escrow company can quote yours.</p>
               </div>
               <div>
                 <label className="text-[12px] font-medium text-[var(--text-secondary)] block mb-1.5">Home warranty</label>

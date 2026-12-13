@@ -228,9 +228,9 @@ export function QuickAddDialog({ open, propertyId, initialConfig, editTransactio
           {/* Category */}
           <div className="space-y-1.5">
             <Label className="text-xs text-[var(--text-secondary)]">Category</Label>
-            <Select value={category} onValueChange={(v) => setCategory(v as TransactionCategory)}>
+            <Select items={categories} value={category} onValueChange={(v) => setCategory(v as TransactionCategory)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <SelectContent className="min-w-[220px]">
                 {categories.map((c) => (
                   <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
                 ))}

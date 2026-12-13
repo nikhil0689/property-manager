@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { computeCurrentEquity } from './equity'
-import { getYearStatus, type Property, type Transaction } from './types'
+import { summarizeTransactions } from './cashflow'
+import { CATEGORY_LABELS, EXPENSE_CATEGORIES_USER, getYearStatus, type Property, type Transaction } from './types'
 
 const property = {
   id: 'p', owner_uid: 'u', name: 'Cash house', address: null,
@@ -26,10 +27,42 @@ describe('getYearStatus', () => {
     category: category as Transaction['category'], amount: 1, entry_style: 'annual_lump', date: null,
     year: 2025, month: null, notes: null, paid_via_escrow: false, auto_generated: false, created_at: '',
   })
-  const noMortgage = ['rental_income', 'water', 'sewer', 'property_tax', 'home_insurance'].map(t)
+  const noMortgage = ['rental_income', 'property_tax', 'home_insurance'].map(t)
 
   it('does not need a mortgage payment for a cash purchase', () => {
     expect(getYearStatus(noMortgage, 2025, false)).toBe('complete')
     expect(getYearStatus(noMortgage, 2025, true)).toBe('partial')
+  })
+
+  it('does not need water or sewer, since many owners don\'t pay them', () => {
+    const withLoan = [...noMortgage, t('mortgage_pi')]
+    expect(getYearStatus(withLoan, 2025, true)).toBe('complete')
+  })
+
+  it('still needs property tax and insurance', () => {
+    const missingTax = ['rental_income', 'home_insurance', 'mortgage_pi'].map(t)
+    expect(getYearStatus(missingTax, 2025, true)).toBe('partial')
+  })
+})
+
+describe('expense categories', () => {
+  it('offers HOA, property management and utilities, each with a label', () => {
+    const values = EXPENSE_CATEGORIES_USER.map((c) => c.value)
+    for (const c of ['hoa', 'property_management', 'utilities'] as const) {
+      expect(values).toContain(c)
+      expect(CATEGORY_LABELS[c]).toBeTruthy()
+    }
+  })
+})
+
+describe('new categories in cash flow', () => {
+  it('counts HOA, property management and utilities as operating expenses', () => {
+    const s = summarizeTransactions([
+      { type: 'expense', category: 'hoa', amount: 300 },
+      { type: 'expense', category: 'property_management', amount: 200 },
+      { type: 'expense', category: 'utilities', amount: 100 },
+    ])
+    expect(s.operatingExpenses).toBe(600)
+    expect(s.noi).toBe(-600)
   })
 })
