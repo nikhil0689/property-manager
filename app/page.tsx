@@ -11,14 +11,14 @@ import { KeepVsSellVisual, SampleMetrics, SaleBreakdownVisual, LoanPaydownVisual
 
 // Public home page. Signed-in owners never see it: the proxy sends them to /dashboard.
 
-const TITLE = 'Property Tracker: should you keep your rental or sell it?'
+const TITLE = 'Landlio: should you keep your rental or sell it?'
 const DESCRIPTION =
-  'Free rental property tracker for owners. See your real equity, what you’d walk away with after taxes if you sold today, and whether keeping the home comes out ahead.'
+  'Landlio is a free rental property tracker for owners. See your real equity, what you’d walk away with after taxes if you sold today, and whether keeping the home comes out ahead.'
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  openGraph: { title: TITLE, description: DESCRIPTION, type: 'website', siteName: 'Property Tracker' },
+  openGraph: { title: TITLE, description: DESCRIPTION, type: 'website', siteName: 'Landlio' },
   twitter: { card: 'summary_large_image', title: TITLE, description: DESCRIPTION },
 }
 
@@ -71,7 +71,7 @@ const FAQ = [
   },
   {
     q: 'Is it free?',
-    a: 'Yes. Property Tracker is free for now, and you don’t need a credit card to sign up.',
+    a: 'Yes. Landlio is free for now, and you don’t need a credit card to sign up.',
   },
   {
     q: 'Is this tax advice?',
@@ -124,7 +124,7 @@ export default function HomePage() {
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
           <Link href="/" className="flex shrink-0 items-center gap-2">
             <Building2 className="h-6 w-6 text-[var(--accent)]" />
-            <span className="whitespace-nowrap text-[15px] font-bold sm:text-[17px]">Property Tracker</span>
+            <span className="whitespace-nowrap text-[15px] font-bold sm:text-[17px]">Landlio</span>
           </Link>
           <nav className="flex items-center gap-2 sm:gap-3">
             <Link href={SIGN_IN} className={cn(buttonVariants({ variant: 'ghost' }), 'h-9 px-3')}>Sign in</Link>
@@ -179,7 +179,7 @@ export default function HomePage() {
           <SectionHeading
             eyebrow="Honest math"
             title="See where the sale price really goes"
-            body="Most calculators stop at price minus loan. Property Tracker takes out agent fees, transfer tax, depreciation recapture and capital gains tax, so the number you see is the one that lands in your account."
+            body="Most calculators stop at price minus loan. Landlio takes out agent fees, transfer tax, depreciation recapture and capital gains tax, so the number you see is the one that lands in your account."
           />
           <div className="mt-10 grid gap-5 md:grid-cols-2">
             <SaleBreakdownVisual />
@@ -257,7 +257,7 @@ export default function HomePage() {
         <div className="mx-auto flex max-w-6xl flex-col gap-4 px-5 py-10 text-[13px] text-[var(--text-muted)] sm:px-8 md:flex-row md:items-start md:justify-between">
           <div className="flex items-center gap-2">
             <Building2 className="h-4 w-4 text-[var(--accent)]" />
-            <span className="font-medium text-[var(--text-secondary)]">Property Tracker</span>
+            <span className="font-medium text-[var(--text-secondary)]">Landlio</span>
             <span aria-hidden className="mx-1">·</span>
             <Link href="/privacy" className="hover:text-[var(--text-primary)]">Privacy</Link>
             <Link href="/terms" className="hover:text-[var(--text-primary)]">Terms</Link>

@@ -50,7 +50,7 @@ function SidebarContent({
           <div className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
             <IconBuildingEstate size={15} style={{ color: 'var(--accent)' }} />
           </div>
-          <span className="text-[15px] font-semibold text-[var(--text-primary)]">Property Tracker</span>
+          <span className="text-[15px] font-semibold text-[var(--text-primary)]">Landlio</span>
         </div>
         {onClose && (
           <button
@@ -240,7 +240,7 @@ function AppShellInner({ properties, isDemo = false, children }: ShellProps) {
               <div className="w-6 h-6 rounded-md bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
                 <IconBuildingEstate size={13} style={{ color: 'var(--accent)' }} />
               </div>
-              <span className="text-[14px] font-semibold text-[var(--text-primary)] truncate">Property Tracker</span>
+              <span className="text-[14px] font-semibold text-[var(--text-primary)] truncate">Landlio</span>
             </div>
           </div>
 

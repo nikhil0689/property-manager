@@ -29,7 +29,7 @@ export function AppNav() {
       <div className="px-4 py-5 border-b border-[var(--border)]">
         <div className="flex items-center gap-2">
           <Building2 className="h-5 w-5 text-[var(--accent)]" />
-          <span className="text-[15px] font-semibold text-[var(--text-primary)]">Property Tracker</span>
+          <span className="text-[15px] font-semibold text-[var(--text-primary)]">Landlio</span>
         </div>
       </div>
 

@@ -3,7 +3,7 @@ import { SAMPLE } from '@/lib/sample-property'
 
 // The picture shown when someone shares the home page link.
 
-export const alt = 'Property Tracker: keep your rental or sell it? Know the after-tax answer.'
+export const alt = 'Landlio: keep your rental or sell it? Know the after-tax answer.'
 export const size = { width: 1200, height: 630 }
 export const contentType = 'image/png'
 
@@ -16,7 +16,7 @@ export default function Image() {
     (
       <div style={{ width: '100%', height: '100%', display: 'flex', background: '#0F0E0D', color: '#F5F0E8', padding: 64, fontFamily: 'sans-serif' }}>
         <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', width: 600 }}>
-          <div style={{ display: 'flex', fontSize: 30, fontWeight: 700, color: '#E8A830' }}>Property Tracker</div>
+          <div style={{ display: 'flex', fontSize: 30, fontWeight: 700, color: '#E8A830' }}>Landlio</div>
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             <div style={{ fontSize: 60, fontWeight: 700, lineHeight: 1.1 }}>Keep your rental or sell it?</div>
             <div style={{ fontSize: 60, fontWeight: 700, lineHeight: 1.1, color: '#E8A830' }}>Know the after-tax answer.</div>

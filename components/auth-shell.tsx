@@ -7,10 +7,10 @@ export function SiteHeader() {
   return (
     <header className="border-b border-[var(--border-subtle)]">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
-        <Link href="/" className="flex shrink-0 items-center gap-2" aria-label="Property Tracker home">
+        <Link href="/" className="flex shrink-0 items-center gap-2" aria-label="Landlio home">
           <Building2 className="h-6 w-6 text-[var(--accent)]" />
           <span className="whitespace-nowrap text-[15px] font-bold text-[var(--text-primary)] sm:text-[17px]">
-            Property Tracker
+            Landlio
           </span>
         </Link>
         <Link

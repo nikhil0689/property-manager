@@ -48,7 +48,7 @@ export async function GET() {
     return new NextResponse(body, {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
-        'Content-Disposition': `attachment; filename="property-tracker-data-${exportedAt.slice(0, 10)}.json"`,
+        'Content-Disposition': `attachment; filename="landlio-data-${exportedAt.slice(0, 10)}.json"`,
         'Cache-Control': 'no-store',
       },
     })
