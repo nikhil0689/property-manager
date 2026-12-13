@@ -2,15 +2,15 @@ import type { Metadata } from 'next'
 import { LegalPage, Section } from '@/components/legal/legal-page'
 
 export const metadata: Metadata = {
-  title: 'Privacy policy · Property Tracker',
-  description: 'What Property Tracker stores, who can see it, and how to download or delete it.',
+  title: 'Privacy policy · Landlio',
+  description: 'What Landlio stores, who can see it, and how to download or delete it.',
 }
 
 export default function PrivacyPage() {
   return (
     <LegalPage
       title="Privacy policy"
-      intro="Property Tracker helps you track a rental's income, costs, loan and equity. To do that it keeps the figures you enter. This page says what we keep, who can see it, and how you can take it with you or delete it."
+      intro="Landlio helps you track a rental's income, costs, loan and equity. To do that it keeps the figures you enter. This page says what we keep, who can see it, and how you can take it with you or delete it."
     >
       <Section title="What we keep">
         <ul>
@@ -30,7 +30,7 @@ export default function PrivacyPage() {
 
       <Section title="Who can see it">
         <p>Only you. Each account can read and change only its own properties, and the database checks that on every table, not just the app.</p>
-        <p>The people who run Property Tracker can technically reach the database to keep it working. We look at account data only when you ask us to, or when we have to fix a problem or follow the law.</p>
+        <p>The people who run Landlio can technically reach the database to keep it working. We look at account data only when you ask us to, or when we have to fix a problem or follow the law.</p>
       </Section>
 
       <Section title="Where it&rsquo;s stored">
@@ -55,7 +55,7 @@ export default function PrivacyPage() {
       </Section>
 
       <Section title="Children">
-        <p>Property Tracker is for adults who own rental property. It isn&rsquo;t meant for anyone under 18.</p>
+        <p>Landlio is for adults who own rental property. It isn&rsquo;t meant for anyone under 18.</p>
       </Section>
 
       <Section title="Changes">

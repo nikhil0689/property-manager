@@ -3,27 +3,27 @@ import Link from 'next/link'
 import { LegalPage, Section } from '@/components/legal/legal-page'
 
 export const metadata: Metadata = {
-  title: 'Terms of use · Property Tracker',
-  description: 'The terms for using Property Tracker.',
+  title: 'Terms of use · Landlio',
+  description: 'The terms for using Landlio.',
 }
 
 export default function TermsPage() {
   return (
     <LegalPage
       title="Terms of use"
-      intro="These terms cover your use of Property Tracker. By creating an account or using the app, you agree to them. They're written to be read, so please do."
+      intro="These terms cover your use of Landlio. By creating an account or using the app, you agree to them. They're written to be read, so please do."
     >
-      <Section title="What Property Tracker is">
+      <Section title="What Landlio is">
         <p>A tool for owners of rental property to record income, costs and loan details, and to see estimates of equity, cash flow, depreciation, taxes on a sale, and whether keeping or selling may come out ahead.</p>
       </Section>
 
       <Section title="Estimates, not advice">
         <p>Every figure is an estimate based on what you enter and on simplified rules. Tax law is complex, changes often, and depends on your full situation, which the app doesn&rsquo;t see. The app can be wrong.</p>
-        <p><strong>Property Tracker does not give tax, legal, financial or investment advice.</strong> Check important numbers yourself, and talk to a qualified tax professional before you file, buy or sell.</p>
+        <p><strong>Landlio does not give tax, legal, financial or investment advice.</strong> Check important numbers yourself, and talk to a qualified tax professional before you file, buy or sell.</p>
       </Section>
 
       <Section title="It&rsquo;s free for now">
-        <p>Property Tracker is free, and you don&rsquo;t need a payment card. If we ever start charging, we&rsquo;ll tell you well before anything changes, and you can download your data or close your account before then.</p>
+        <p>Landlio is free, and you don&rsquo;t need a payment card. If we ever start charging, we&rsquo;ll tell you well before anything changes, and you can download your data or close your account before then.</p>
       </Section>
 
       <Section title="Your account">
@@ -43,7 +43,7 @@ export default function TermsPage() {
       </Section>
 
       <Section title="No guarantees">
-        <p>We work to keep Property Tracker accurate and available, but it is provided as it is, without warranties of any kind. It may have errors or be unavailable at times, and we may change or stop features. Keep your own records of anything you need for taxes.</p>
+        <p>We work to keep Landlio accurate and available, but it is provided as it is, without warranties of any kind. It may have errors or be unavailable at times, and we may change or stop features. Keep your own records of anything you need for taxes.</p>
       </Section>
 
       <Section title="Limits on our responsibility">
@@ -51,7 +51,7 @@ export default function TermsPage() {
       </Section>
 
       <Section title="Ending">
-        <p>You can stop using Property Tracker and delete your account at any time. We may close accounts that break these terms, or end the service, and if we end it we&rsquo;ll give you time to download your data first.</p>
+        <p>You can stop using Landlio and delete your account at any time. We may close accounts that break these terms, or end the service, and if we end it we&rsquo;ll give you time to download your data first.</p>
       </Section>
 
       <Section title="Changes">

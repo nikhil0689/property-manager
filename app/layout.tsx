@@ -6,8 +6,8 @@ const geistSans = Geist({ variable: '--font-geist-sans', subsets: ['latin'] })
 const geistMono = Geist_Mono({ variable: '--font-geist-mono', subsets: ['latin'] })
 
 export const metadata: Metadata = {
-  title: 'Property Equity Tracker',
-  description: 'Track rental property financials and equity growth',
+  title: 'Landlio',
+  description: 'Landlio tracks your rental property’s income, costs, loan and equity, and shows what you’d keep if you sold.',
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
