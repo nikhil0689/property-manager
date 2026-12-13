@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import Link from 'next/link'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { IconLoader2 } from '@tabler/icons-react'
 import { MIN_NEW_PASSWORD } from '@/lib/auth'
@@ -166,6 +167,14 @@ export function LoginForm({ initialError = null, initialMode = 'signin' }: { ini
               : mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'
             }
           </Button>
+          {mode === 'signup' && (
+            <p className="text-center text-xs leading-relaxed text-[var(--text-muted)]">
+              By creating an account you agree to the{' '}
+              <Link href="/terms" className="underline underline-offset-2 hover:text-[var(--text-primary)]">terms of use</Link>
+              {' '}and{' '}
+              <Link href="/privacy" className="underline underline-offset-2 hover:text-[var(--text-primary)]">privacy policy</Link>.
+            </p>
+          )}
           <button
             type="button"
             className="text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150"

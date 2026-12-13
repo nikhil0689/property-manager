@@ -16,15 +16,17 @@ import { LOAN_TERM_OPTIONS } from '@/lib/onboarding'
 import { computeMonthlyPI } from '@/lib/amortization'
 import type { Property, Mortgage } from '@/lib/types'
 import { useViewOnly } from '@/components/view-only'
+import { AccountCard } from './account-card'
 
 interface Props {
   properties: Property[]
   property: Property
   mortgage: Mortgage | null
+  email: string | null
 }
 
 
-export function SettingsClient({ properties, property: initialProperty, mortgage: initialMortgage }: Props) {
+export function SettingsClient({ properties, property: initialProperty, mortgage: initialMortgage, email }: Props) {
   const { blockIfDemo } = useViewOnly()
   const [property, setProperty] = useState(initialProperty)
   const [mortgage, setMortgage] = useState(initialMortgage)
@@ -332,6 +334,8 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
           <Button variant="destructive" size="sm" onClick={() => setDeleteDialogOpen(true)}>Delete</Button>
         </div>
       </div>
+
+      <AccountCard email={email} />
 
       {/* Delete confirmation dialog */}
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
