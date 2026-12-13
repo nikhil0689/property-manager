@@ -1,4 +1,5 @@
 import type { Property, Transaction } from './types'
+import { isFormerHome, rentalStartDate } from './former-home'
 
 // Residential rental property: straight line over 27.5 years, mid-month convention.
 // Land is never depreciated, so only the building's share of the cost counts.
@@ -25,23 +26,41 @@ export function buildingPct(property: Pick<Property, 'building_pct'>): number {
  * The home itself (building share of purchase price plus closing costs, which
  * are added to the cost basis) and each capital improvement, depreciated from
  * the month it was made.
+ *
+ * A former home starts on the rental date instead, from the lower of its cost
+ * then (price, closing costs and improvements made while living there) and its
+ * market value that day, building share only. Improvements made after it became
+ * a rental are depreciated from their own month as usual.
  */
 export function depreciableAssets(
-  property: Pick<Property, 'purchase_price' | 'closing_costs' | 'purchase_date' | 'building_pct'>,
+  property: Pick<Property, 'purchase_price' | 'closing_costs' | 'purchase_date' | 'building_pct'>
+    & Partial<Pick<Property, 'rental_start_date' | 'value_at_conversion'>>,
   capitalImprovements: Pick<Transaction, 'amount' | 'year' | 'month'>[] = [],
 ): DepreciableAsset[] {
-  const pd = parseDate(property.purchase_date)
   const pct = buildingPct(property) / 100
-  const assets: DepreciableAsset[] = [{
-    basis: (Number(property.purchase_price) + Number(property.closing_costs ?? 0)) * pct,
-    startYear: pd.getFullYear(),
-    startMonth: pd.getMonth() + 1,
-  }]
-  for (const t of capitalImprovements) {
-    const amount = Number(t.amount)
-    if (amount > 0) assets.push({ basis: amount, startYear: t.year, startMonth: t.month ?? 7 })
+  const cost = Number(property.purchase_price) + Number(property.closing_costs ?? 0)
+  const improvements = capitalImprovements
+    .map((t) => ({ amount: Number(t.amount), year: t.year, month: t.month ?? 7 }))
+    .filter((t) => t.amount > 0)
+
+  if (isFormerHome(property)) {
+    const rd = parseDate(rentalStartDate(property))
+    const ry = rd.getFullYear(), rm = rd.getMonth() + 1
+    const before = (t: { year: number; month: number }) => t.year < ry || (t.year === ry && t.month < rm)
+    const costThen = cost + improvements.filter(before).reduce((s, t) => s + t.amount, 0)
+    const value = Number(property.value_at_conversion)
+    const basisThen = value > 0 ? Math.min(costThen, value) : costThen
+    return [
+      { basis: basisThen * pct, startYear: ry, startMonth: rm },
+      ...improvements.filter((t) => !before(t)).map((t) => ({ basis: t.amount, startYear: t.year, startMonth: t.month })),
+    ]
   }
-  return assets
+
+  const pd = parseDate(property.purchase_date)
+  return [
+    { basis: cost * pct, startYear: pd.getFullYear(), startMonth: pd.getMonth() + 1 },
+    ...improvements.map((t) => ({ basis: t.amount, startYear: t.year, startMonth: t.month })),
+  ]
 }
 
 /** Depreciation for one asset in one calendar year. */

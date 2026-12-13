@@ -20,6 +20,10 @@ export interface PropertyStepInput {
   downPaymentAmount: string
   downPaymentPct: string
   closingCosts: string
+  // A home the owner lived in before renting it out (optional).
+  formerHome?: boolean
+  rentalStartDate?: string
+  valueAtConversion?: string
 }
 
 export interface LoanStepInput {
@@ -71,6 +75,24 @@ export function validatePropertyStep(f: PropertyStepInput, now = new Date()): Fi
     const cc = num(f.closingCosts)
     if (isNaN(cc) || cc < 0) e.closingCosts = 'Closing costs can’t be negative.'
   }
+  Object.assign(e, validateFormerHome(f, now))
+  return e
+}
+
+/** Checks the "lived here first" fields; nothing to check for a home bought as a rental. */
+export function validateFormerHome(
+  f: Pick<PropertyStepInput, 'purchaseDate' | 'formerHome' | 'rentalStartDate' | 'valueAtConversion'>,
+  now = new Date(),
+): FieldErrors {
+  const e: FieldErrors = {}
+  if (!f.formerHome) return e
+  const rd = f.rentalStartDate ?? ''
+  if (!rd) e.rentalStartDate = 'Enter the date it became a rental.'
+  else if (!isValidDate(rd)) e.rentalStartDate = 'Enter a valid date.'
+  else if (rd > todayISO(now)) e.rentalStartDate = 'The rental date can’t be in the future.'
+  else if (f.purchaseDate && rd <= f.purchaseDate) e.rentalStartDate = 'The rental date should be after the purchase date.'
+  const v = f.valueAtConversion ?? ''
+  if (v.trim() !== '' && !(num(v) > 0)) e.valueAtConversion = 'Enter the value, or leave it blank.'
   return e
 }
 

@@ -18,6 +18,7 @@ import {
 } from '@/lib/depreciation'
 import { zeroRateCeiling } from '@/lib/tax'
 import { saleTax, type SaleTax } from '@/lib/sale-tax'
+import { isFormerHome, rentalStartDate, rentalStartYear, homeSaleExclusion } from '@/lib/former-home'
 import { STATE_TAX, stateInfo, defaultStateRate, guessStateFromAddress, stateRateHint } from '@/lib/state-tax'
 import { keepPeriod, compareKeepVsSell, keepDefaults, type KeepAssumptions } from '@/lib/keep-vs-sell'
 import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction, AmortizationEntry } from '@/lib/types'
@@ -56,6 +57,9 @@ interface TaxState {
   deprMode: 'total' | 'per_year'
   deprTotal: number
   deprPerYear: Record<number, number>
+  // A former home: the dates it was lived in, and whether to apply the home-sale
+  // exclusion when the sale qualifies (off if it was used on another home lately).
+  homeSale: { purchase_date: string; rental_start_date: string; apply: boolean } | null
 }
 
 interface CalcResults {
@@ -103,7 +107,9 @@ interface TaxResults {
   taxableGain: number
   effectiveDepreciation: number
   recapturedAmount: number   // min(depr, gain) — portion taxed at recapture rate
-  remainingGain: number      // gain − recapturedAmount — portion taxed at CG rates
+  excludedGain: number       // left out by the home-sale exclusion (former home)
+  exclusionCap: number       // most the exclusion could leave out for this sale (0 = doesn't qualify)
+  remainingGain: number      // gain − recapturedAmount − excludedGain — portion taxed at CG rates
   gainAt0pct: number
   gainAt15pct: number
   gainAt20pct: number
@@ -138,7 +144,8 @@ interface SellCalculatorProps {
 
 // ── Init helpers ──────────────────────────────────────────────────────────────
 
-function initTaxState(assets: DepreciableAsset[], address: string | null): TaxState {
+function initTaxState(assets: DepreciableAsset[], property: Property): TaxState {
+  const address = property.address
   const today = new Date()
   const currentYear = today.getFullYear()
   const currentMonth = today.getMonth() + 1
@@ -165,6 +172,9 @@ function initTaxState(assets: DepreciableAsset[], address: string | null): TaxSt
     deprMode: 'per_year',
     deprTotal: formulaTotal,
     deprPerYear: perYear,
+    homeSale: isFormerHome(property)
+      ? { purchase_date: property.purchase_date, rental_start_date: rentalStartDate(property), apply: true }
+      : null,
   }
 }
 
@@ -317,9 +327,19 @@ function findAfterTaxBreakeven(
   return Math.ceil((low + high) / 2)
 }
 
+// The home-sale exclusion a former home's sale would get. A sale this year is
+// taken as today; a later year as mid-December, like the projections.
+function exclusionFor(taxState: TaxState, year: number): number {
+  if (!taxState.homeSale?.apply) return 0
+  const now = new Date()
+  const saleDate = year <= now.getFullYear() ? now : new Date(year, 11, 15, 12)
+  return homeSaleExclusion(taxState.homeSale, saleDate, taxState.filingStatus).cap
+}
+
 // Tax on a sale's gain with the owner's tax situation (see lib/sale-tax.ts).
 function taxFor(taxState: TaxState, year: number, gain: number, depreciation: number): SaleTax {
   return saleTax({
+    exclusion: exclusionFor(taxState, year),
     year,
     status: taxState.filingStatus,
     taxableIncome: taxState.estimatedIncome,
@@ -432,8 +452,11 @@ const pct = (n: number) => `${Number(n.toFixed(1))}%`
 // The federal lines of a sale's tax, shared by the tax card and both reports.
 function federalTaxLines(t: Pick<TaxResults,
   'recapturedAmount' | 'recaptureTax' | 'recaptureRatePct' | 'gainAt0pct' | 'gainAt15pct' | 'gainAt20pct' |
-  'remainingGain' | 'capitalGainsTax' | 'niit' | 'lossSavings' | 'incomeEntered'>, taxState: TaxState): TaxLine[] {
+  'remainingGain' | 'capitalGainsTax' | 'niit' | 'lossSavings' | 'incomeEntered' | 'excludedGain'>, taxState: TaxState): TaxLine[] {
   const L: TaxLine[] = []
+  if (t.excludedGain > 0) {
+    L.push({ label: `Home-sale exclusion (${formatUSD(t.excludedGain)} of gain tax-free)`, amount: 0, display: '$0' })
+  }
   if (t.recapturedAmount > 0) {
     const how = t.incomeEntered ? 'your bracket, at most 25%' : pct(t.recaptureRatePct)
     L.push({ label: `Depreciation recapture (${formatUSD(t.recapturedAmount)} at ${how})`, amount: t.recaptureTax })
@@ -456,15 +479,18 @@ function saleTaxLines(t: SaleTax, taxState: TaxState): TaxLine[] {
     recapturedAmount: t.recaptured, recaptureTax: t.recaptureTax, recaptureRatePct: t.recaptureRatePct,
     gainAt0pct: t.gainAt0, gainAt15pct: t.gainAt15, gainAt20pct: t.gainAt20, remainingGain: t.remaining,
     capitalGainsTax: t.capitalGainsTax, niit: t.niit, lossSavings: t.lossSavings, incomeEntered: t.incomeEntered,
+    excludedGain: t.excluded,
   }, taxState)
-  const st = stateTaxLine({ taxableGain: t.gain, lossesUsed: t.lossesUsed, stateTax: t.stateTax }, taxState)
+  const st = stateTaxLine({ taxableGain: t.gain, lossesUsed: t.lossesUsed, stateTax: t.stateTax, excludedGain: t.excluded }, taxState)
   return st ? [...lines, { ...st, label: `${stateTaxLabel(taxState)}: ${st.label}` }] : lines
 }
 
-function stateTaxLine(t: Pick<TaxResults, 'taxableGain' | 'lossesUsed' | 'stateTax'>, taxState: TaxState): TaxLine | null {
+function stateTaxLine(t: Pick<TaxResults, 'taxableGain' | 'lossesUsed' | 'stateTax' | 'excludedGain'>, taxState: TaxState): TaxLine | null {
   if (taxState.stateTaxRate <= 0) return null
-  const base = Math.max(0, t.taxableGain - t.lossesUsed)
-  const what = t.lossesUsed > 0 ? `Gain less released losses (${formatUSD(base)}` : `Whole gain (${formatUSD(t.taxableGain)}`
+  const base = Math.max(0, t.taxableGain - t.excludedGain - t.lossesUsed)
+  const what = t.excludedGain > 0
+    ? `Gain after the home-sale exclusion${t.lossesUsed > 0 ? ' and released losses' : ''} (${formatUSD(base)}`
+    : t.lossesUsed > 0 ? `Gain less released losses (${formatUSD(base)}` : `Whole gain (${formatUSD(t.taxableGain)}`
   return { label: `${what} × ${taxState.stateTaxRate}%)`, amount: t.stateTax }
 }
 
@@ -525,6 +551,7 @@ function computeTax(
   return {
     adjustedCostBasis, taxableGain, effectiveDepreciation,
     recapturedAmount: t.recaptured, remainingGain: t.remaining,
+    excludedGain: t.excluded, exclusionCap: exclusionFor(taxState, new Date().getFullYear()),
     gainAt0pct: t.gainAt0, gainAt15pct: t.gainAt15, gainAt20pct: t.gainAt20,
     recaptureRatePct: t.recaptureRatePct, niit: t.niit, lossSavings: t.lossSavings,
     lossesUsed: t.lossesUsed, incomeEntered: t.incomeEntered,
@@ -1575,6 +1602,44 @@ function TaxLineRows({ lines }: { lines: TaxLine[] }) {
   )
 }
 
+function longDate(d: string): string {
+  return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+}
+
+// For a home the owner lived in before renting it out: whether a sale today gets
+// the home-sale exclusion, how long it lasts, and a switch to leave it out.
+function HomeSaleExclusionPanel({ taxState, onChange }: {
+  taxState: TaxState
+  onChange: (patch: Partial<TaxState>) => void
+}) {
+  const hs = taxState.homeSale
+  if (!hs) return null
+  const ex = homeSaleExclusion(hs, new Date(), taxState.filingStatus)
+  const years = (ex.daysLivedInWindow / 365.25).toFixed(1)
+  return (
+    <div className="pt-1 space-y-2">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[12px] font-medium text-[var(--text-secondary)]">Home-sale exclusion</p>
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">
+            You lived here until {longDate(hs.rental_start_date)}.{' '}
+            {ex.eligible
+              ? <>A sale today qualifies: you lived here {years} of the last 5 years, so up to {formatUSD(ex.cap)} of gain is tax-free. Sell by {longDate(ex.lastDayToSell)} to keep it.</>
+              : ex.lastDayToSell
+                ? <>A sale today doesn&apos;t qualify, because the 2 years you lived here are no longer within the last 5 (the last day was {longDate(ex.lastDayToSell)}).</>
+                : <>A sale doesn&apos;t qualify, because you lived here less than 2 years.</>}
+          </p>
+        </div>
+        <Toggle checked={hs.apply} onChange={() => onChange({ homeSale: { ...hs, apply: !hs.apply } })} />
+      </div>
+      <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+        The depreciation part of the gain is still taxed. Turn this off if you used the exclusion on another home in the 2 years before this sale
+        {taxState.filingStatus === 'MFJ' ? '. The $500,000 limit needs both of you to have lived here 2 years; if only one did, it\'s $250,000.' : '.'}
+      </p>
+    </div>
+  )
+}
+
 function CapGainsTaxCard({
   results, taxState, taxResults, deprYears, property, capitalImprovementTxns, hasPrice,
   onTaxToggle, onTaxTabChange, onTaxStateChange,
@@ -1706,6 +1771,7 @@ function CapGainsTaxCard({
               />
             </div>
             <StateTaxPicker taxState={taxState} onChange={onTaxStateChange} />
+            <HomeSaleExclusionPanel taxState={taxState} onChange={onTaxStateChange} />
           </div>
 
           {/* Tab selector */}
@@ -3116,7 +3182,7 @@ export function SellCalculator({
   // their county's transfer tax and their title quote carry over.
   const [form, setForm]       = useState<FormState>(() => initialForm(initialScenarios[0]))
   const [taxState, setTaxState] = useState<TaxState>(() =>
-    initTaxState(depreciableAssets(property, capitalImprovementTxns), property.address),
+    initTaxState(depreciableAssets(property, capitalImprovementTxns), property),
   )
   const [scenarios, setScenarios]   = useState<SaleScenario[]>(initialScenarios)
   const [saveOpen, setSaveOpen]     = useState(false)
@@ -3157,7 +3223,14 @@ export function SellCalculator({
   const operatingData = useMemo((): OperatingData => {
     let totalRentalIncome = 0, regularOperatingExpenses = 0, capitalImprovementExpenses = 0, totalMortgagePi = 0
     const txnYears = new Set<number>()
+    // A former home's rent and costs count from the day it became a rental.
+    const former = isFormerHome(property)
+    const rsYear = rentalStartYear(property)
+    const rsMonth = new Date(rentalStartDate(property) + 'T12:00:00').getMonth() + 1
+    const beforeRental = (t: Pick<Transaction, 'year' | 'month'>) =>
+      former && (t.year < rsYear || (t.year === rsYear && t.month != null && t.month < rsMonth))
     for (const t of allTransactions) {
+      if (beforeRental(t)) continue
       txnYears.add(t.year)
       const amt = Number(t.amount)
       if (t.category === 'escrow_refund') {
@@ -3176,11 +3249,9 @@ export function SellCalculator({
     }
 
     // Year range for missing-data check
-    const datePart = (property.purchase_date ?? '').split('T')[0]
-    const purchaseYear = new Date(datePart + 'T12:00:00').getFullYear()
     const currentYear = new Date().getFullYear()
     const missingYears: number[] = []
-    for (let y = purchaseYear; y <= currentYear; y++) {
+    for (let y = rsYear; y <= currentYear; y++) {
       if (!txnYears.has(y)) missingYears.push(y)
     }
 
@@ -3195,11 +3266,18 @@ export function SellCalculator({
       const originationYear = mortgage.origination_date
         ? new Date(mortgage.origination_date.split('T')[0] + 'T12:00:00').getFullYear()
         : startYear
-      const firstYear = Math.min(startYear, originationYear)
+      const firstYear = Math.max(Math.min(startYear, originationYear), former ? rsYear : -Infinity)
 
       for (let y = firstYear; y <= currentYear; y++) {
         const summary = summaryMap.get(y)
-        if (summary) {
+        if (former && y === rsYear && rsMonth > 1) {
+          // The year it became a rental: only the interest from the rental month on.
+          const upTo = y === currentYear ? new Date().getMonth() + 1 : undefined
+          const all = getYearScheduleTotals(mortgage, y, upTo, loanInputs).interest
+          const lived = getYearScheduleTotals(mortgage, y, rsMonth - 1, loanInputs).interest
+          totalInterestPaid += Math.max(0, all - lived)
+          if (all - lived > 0) estimatedInterestYears.push(y)
+        } else if (summary) {
           totalInterestPaid += summary.interest_paid
           verifiedInterestYears.push(y)
         } else {
@@ -3232,13 +3310,14 @@ export function SellCalculator({
       operatingCF: totalRentalIncome - totalOperatingExpenses,
       missingYears,
     }
-  }, [allTransactions, property.purchase_date, mortgage, yearlySummaries, loanInputs])
+  }, [allTransactions, property, mortgage, yearlySummaries, loanInputs])
 
+  // Depreciation years: from the purchase, or from the rental date for a former home.
   const deprYears = useMemo(() => {
-    const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
-    const currentYear  = new Date().getFullYear()
-    return Array.from({ length: currentYear - purchaseYear + 1 }, (_, i) => purchaseYear + i)
-  }, [property.purchase_date])
+    const firstYear   = rentalStartYear(property)
+    const currentYear = new Date().getFullYear()
+    return Array.from({ length: currentYear - firstYear + 1 }, (_, i) => firstYear + i)
+  }, [property])
 
   const results = useMemo(() =>
     compute(form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF),
@@ -3386,7 +3465,7 @@ export function SellCalculator({
   }
 
   function loadScenario(s: SaleScenario) {
-    const base = { ...initTaxState(deprAssets, property.address), stateCode: taxState.stateCode }
+    const base = { ...initTaxState(deprAssets, property), stateCode: taxState.stateCode, homeSale: taxState.homeSale }
     setForm(scenarioToForm(s))
     setTaxState(scenarioToTaxState(s, base))
     setBuyerCreditIsAuto(false)

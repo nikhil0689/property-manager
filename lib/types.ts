@@ -15,6 +15,10 @@ export interface Property {
   // Optional: share of the purchase price that is the building, not land (0–100).
   // Find it on the county tax bill: improvements ÷ (land + improvements). Defaults to 80.
   building_pct: number | null
+  // Optional: for a home the owner lived in before renting it out, the day it
+  // became a rental and its market value that day. Empty for a home bought as a rental.
+  rental_start_date?: string | null
+  value_at_conversion?: number | null
   created_at: string
 }
 
