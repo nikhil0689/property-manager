@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { getViewer } from '@/lib/viewer'
 import { DashboardClient } from './dashboard-client'
 import { ensureMortgageEntriesUpToDate } from '@/lib/mortgage-auto-gen'
+import { isFormerHome, rentalStartDate, rentalStartYear } from '@/lib/former-home'
 import { currentYear } from '@/lib/format'
 import { getYearStatus } from '@/lib/types'
 import type { Property, Mortgage, Transaction, YearStatus, YearlyMortgageSummary } from '@/lib/types'
@@ -40,7 +41,7 @@ export default async function DashboardPage({
 
   // The demo is read-only, so it never writes catch-up mortgage entries.
   if (mortgage && !viewer.isDemo) {
-    await ensureMortgageEntriesUpToDate(supabase, property.id, mortgage)
+    await ensureMortgageEntriesUpToDate(supabase, property.id, mortgage, isFormerHome(property) ? rentalStartDate(property) : null)
   }
 
   const [yearTxnResult, allTxnResult, summaryResult] = await Promise.all([
@@ -62,9 +63,10 @@ export default async function DashboardPage({
 
   const yearlySummaries = (summaryResult.data ?? []) as YearlyMortgageSummary[]
 
-  const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
+  // A former home's years start when it became a rental.
+  const firstYear = rentalStartYear(property)
   const years: number[] = []
-  for (let y = purchaseYear; y <= currentYear(); y++) years.push(y)
+  for (let y = firstYear; y <= currentYear(); y++) years.push(y)
 
   const allAsTransactions = (allTxnResult.data ?? []) as Pick<Transaction, 'year' | 'month' | 'category' | 'amount' | 'auto_generated' | 'entry_style'>[]
   const extraPrincipalTxns = allAsTransactions.filter((t) => t.category === 'extra_principal')

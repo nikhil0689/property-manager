@@ -18,6 +18,7 @@ import { formatUSD, formatDateShort, currentYear } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Property } from '@/lib/types'
 import { useViewOnly } from '@/components/view-only'
+import { rentalStartYear } from '@/lib/former-home'
 
 interface Props {
   property: Property
@@ -51,8 +52,7 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
   const [deleteTransaction, setDeleteTransaction]   = useState<Transaction | null>(null)
   const [deleting, setDeleting]                     = useState(false)
 
-  const purchaseYear  = new Date(property.purchase_date + 'T12:00:00').getFullYear()
-  const isPartialYear = year === purchaseYear || year === currentYear()
+  const isPartialYear = year === rentalStartYear(property) || year === currentYear()
 
   const expenses = sumByCategory(transactions, 'expense')
 

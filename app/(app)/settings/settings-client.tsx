@@ -12,7 +12,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Pencil, AlertTriangle } from 'lucide-react'
 import { formatUSD, formatPercent } from '@/lib/format'
 import { generateMortgageTransactions } from '@/lib/mortgage-auto-gen'
-import { LOAN_TERM_OPTIONS } from '@/lib/onboarding'
+import { LOAN_TERM_OPTIONS, validateFormerHome, type FieldErrors } from '@/lib/onboarding'
+import { isFormerHome, rentalStartDate } from '@/lib/former-home'
+import { FormerHomeFields } from '@/components/former-home-fields'
 import { computeMonthlyPI } from '@/lib/amortization'
 import type { Property, Mortgage } from '@/lib/types'
 import { useViewOnly } from '@/components/view-only'
@@ -40,8 +42,12 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
     down_payment:   String(property.down_payment),
     closing_costs:  String(property.closing_costs ?? 0),
     building_pct:   property.building_pct != null ? String(property.building_pct) : '',
+    formerHome:        isFormerHome(property),
+    rentalStartDate:   property.rental_start_date ?? '',
+    valueAtConversion: property.value_at_conversion != null ? String(property.value_at_conversion) : '',
   })
   const [propSaving, setPropSaving] = useState(false)
+  const [propErrors, setPropErrors] = useState<FieldErrors>({})
 
   const [editingMort, setEditingMort] = useState(false)
   const [mortForm, setMortForm] = useState({
@@ -69,10 +75,20 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
   async function savePropDetails() {
 
     if (blockIfDemo()) return
+    const fhErrors = validateFormerHome({ ...propForm, purchaseDate: propForm.purchase_date })
+    setPropErrors(fhErrors)
+    if (Object.keys(fhErrors).length) return
     setPropSaving(true)
-    const { data } = await supabase
+    // The rental-date fields go only when they're set or being cleared, so a
+    // property that never used them saves fine before migration 017 runs.
+    const hadFormer = isFormerHome(property)
+    const formerFields = propForm.formerHome
+      ? { rental_start_date: propForm.rentalStartDate, value_at_conversion: parseFloat(propForm.valueAtConversion) || null }
+      : hadFormer ? { rental_start_date: null, value_at_conversion: null } : {}
+    const { data, error: saveError } = await supabase
       .from('properties')
       .update({
+        ...formerFields,
         name:           propForm.name,
         address:        propForm.address || null,
         purchase_price: parseFloat(propForm.purchase_price),
@@ -84,8 +100,15 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
       .eq('id', property.id)
       .select()
       .single()
+    if (saveError) setPropErrors({ save: 'We couldn’t save these changes. Please try again.' })
     if (data) {
-      setProperty(data as Property)
+      const saved = data as Property
+      // The loan's monthly payments count from the rental date, so redo them if it changed.
+      const startChanged = (isFormerHome(saved) ? rentalStartDate(saved) : null) !== (hadFormer ? rentalStartDate(property) : null)
+      if (mortgage && startChanged) {
+        await generateMortgageTransactions(supabase, property.id, mortgage, isFormerHome(saved) ? rentalStartDate(saved) : null)
+      }
+      setProperty(saved)
       setEditingProp(false)
       router.refresh()
     }
@@ -116,7 +139,7 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
     if (data) {
       setMortgage(data as Mortgage)
       setEditingMort(false)
-      await generateMortgageTransactions(supabase, mortgage.property_id, data as Mortgage)
+      await generateMortgageTransactions(supabase, mortgage.property_id, data as Mortgage, isFormerHome(property) ? rentalStartDate(property) : null)
       router.refresh()
     }
     setMortSaving(false)
@@ -208,6 +231,12 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
                 Building share is used for depreciation, since land isn&apos;t depreciated. Your county tax bill lists land and
                 improvement values: improvements ÷ (land + improvements). Leave blank to use 80%.
               </p>
+              <FormerHomeFields
+                value={propForm}
+                errors={propErrors}
+                onChange={(patch) => { setPropForm((f) => ({ ...f, ...patch })); setPropErrors({}) }}
+              />
+              {propErrors.save && <p className="text-xs text-destructive">{propErrors.save}</p>}
               <Button onClick={savePropDetails} disabled={propSaving}>{propSaving ? 'Saving…' : 'Save Changes'}</Button>
             </div>
           ) : (
@@ -219,6 +248,10 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
               <InfoItem label="Down Payment" value={formatUSD(property.down_payment)} />
               <InfoItem label="Closing Costs" value={property.closing_costs ? formatUSD(property.closing_costs) : '—'} />
               <InfoItem label="Building Share" value={property.building_pct != null ? `${property.building_pct}%` : '80% (default)'} />
+              <InfoItem label="Lived Here First" value={isFormerHome(property) ? `Yes, a rental since ${rentalStartDate(property)}` : 'No, bought as a rental'} />
+              {isFormerHome(property) && (
+                <InfoItem label="Value When It Became a Rental" value={property.value_at_conversion ? formatUSD(Number(property.value_at_conversion)) : 'Not entered (uses cost)'} />
+              )}
             </div>
           )}
         </CardContent>

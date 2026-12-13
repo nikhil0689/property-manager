@@ -61,10 +61,17 @@ export function ReportClient({ property, report }: { property: Property; report:
 
       {/* Money in and out */}
       <section className="rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">Money in and out since purchase</h2>
+        <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">
+          {report.rentalStart ? `Money in and out since it became a rental (${report.rentalStart})` : 'Money in and out since purchase'}
+        </h2>
         <div className="space-y-1.5 text-sm">
           <Row label="Rent and other income" value={formatUSD(t.income)} />
-          <Row label="Down payment and closing costs" value={`−${formatUSD(t.initialCash)}`} />
+          <Row
+            label={report.rentalStart
+              ? 'Put in before renting (down payment, closing costs, principal and improvements)'
+              : 'Down payment and closing costs'}
+            value={`−${formatUSD(t.initialCash)}`}
+          />
           <Row label="Operating expenses (tax, insurance, HOA, repairs…)" value={`−${formatUSD(t.operatingExpenses)}`} />
           <Row label="Mortgage interest" value={`−${formatUSD(t.interest)}`} />
           <Row label="Principal paid (regular and extra)" value={`−${formatUSD(t.principal)}`} />

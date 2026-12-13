@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
+import { FormerHomeFields } from '@/components/former-home-fields'
 import { formatUSD } from '@/lib/format'
 import type { Mortgage } from '@/lib/types'
 
@@ -28,6 +29,9 @@ interface FormData {
   downPaymentAmount: string
   downPaymentPct: string
   closingCosts: string
+  formerHome: boolean
+  rentalStartDate: string
+  valueAtConversion: string
   originalBalance: string
   interestRate: string
   originationDate: string
@@ -59,6 +63,7 @@ export function OnboardingWizard({ userId }: { userId: string }) {
     hasLoan: true,
     downPaymentMode: 'amount', downPaymentAmount: '', downPaymentPct: '',
     closingCosts: '',
+    formerHome: false, rentalStartDate: '', valueAtConversion: '',
     originalBalance: '', interestRate: '',
     originationDate: '',
     loanStartMonth: '1', loanStartYear: String(new Date().getFullYear()), termMonths: '360',
@@ -139,6 +144,11 @@ export function OnboardingWizard({ userId }: { userId: string }) {
           purchase_date:  form.purchaseDate,
           down_payment:   downPaymentNum,
           closing_costs:  closingCostsNum,
+          // Sent only for a former home, so setup keeps working before migration 017 runs.
+          ...(form.formerHome ? {
+            rental_start_date:   form.rentalStartDate,
+            value_at_conversion: parseFloat(form.valueAtConversion) || null,
+          } : {}),
         })
         .select()
         .single()
@@ -164,7 +174,7 @@ export function OnboardingWizard({ userId }: { userId: string }) {
         if (mortErr || !mortgage) throw mortErr ?? new Error('Failed to save loan')
 
         // Monthly P&I entries up to today. If this fails, the dashboard fills them in on load.
-        await generateMortgageTransactions(supabase, property.id, mortgage as Mortgage)
+        await generateMortgageTransactions(supabase, property.id, mortgage as Mortgage, form.formerHome ? form.rentalStartDate : null)
       }
 
       router.push(`/dashboard?propertyId=${property.id}`)
@@ -268,6 +278,15 @@ export function OnboardingWizard({ userId }: { userId: string }) {
                   : <p className="text-xs text-muted-foreground">Found on your Closing Disclosure. You can add this later.</p>}
               </div>
 
+              <FormerHomeFields
+                value={form}
+                errors={errors}
+                onChange={(patch) => {
+                  setForm((f) => ({ ...f, ...patch }))
+                  setErrors((e) => { const n = { ...e }; delete n.rentalStartDate; delete n.valueAtConversion; return n })
+                }}
+              />
+
               {(downPaymentNum > 0 || closingCostsNum > 0) && (
                 <div className="rounded-lg border border-[var(--border)] p-3 bg-[var(--bg-elevated)] space-y-1">
                   <div className="flex justify-between text-sm"><span className="text-[var(--text-secondary)]">{form.hasLoan ? 'Down payment' : 'Purchase price'}</span><span className="text-[var(--text-primary)]">{formatUSD(downPaymentNum)}</span></div>
@@ -347,6 +366,8 @@ export function OnboardingWizard({ userId }: { userId: string }) {
                     ? <ReviewItem label="Down Payment" value={formatUSD(downPaymentNum)} />
                     : <ReviewItem label="Paid" value="Cash, no loan" />}
                   <ReviewItem label="Closing Costs" value={closingCostsNum ? formatUSD(closingCostsNum) : 'Not entered'} />
+                  {form.formerHome && <ReviewItem label="Became a Rental" value={form.rentalStartDate || '—'} />}
+                  {form.formerHome && <ReviewItem label="Value Then" value={form.valueAtConversion ? formatUSD(parseFloat(form.valueAtConversion)) : 'Not entered'} />}
                 </div>
               </div>
               {form.hasLoan && (

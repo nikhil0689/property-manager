@@ -20,6 +20,7 @@ import { keyCategories, type Transaction, type YearStatus, type YearlyMortgageSu
 import type { Property, Mortgage } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useViewOnly } from '@/components/view-only'
+import { isFormerHome, rentalStartDate, rentalStartYear } from '@/lib/former-home'
 
 interface Props {
   properties: Property[]
@@ -40,10 +41,12 @@ interface CustomValue {
   date: string
 }
 
-function isMonthLockedForIncome(year: number, month: number, purchaseDate: string): boolean {
-  const pd = new Date(purchaseDate + 'T12:00:00')
+// Rent can't come in before the rental starts: through the purchase month for a
+// home bought as a rental, or before the rental month for a former home.
+function isMonthLockedForIncome(year: number, month: number, startDate: string, startMonthOpen = false): boolean {
+  const pd = new Date(startDate + 'T12:00:00')
   if (year < pd.getFullYear()) return true
-  if (year === pd.getFullYear() && month <= pd.getMonth() + 1) return true
+  if (year === pd.getFullYear() && (startMonthOpen ? month < pd.getMonth() + 1 : month <= pd.getMonth() + 1)) return true
   const now = new Date()
   if (year > now.getFullYear()) return true
   if (year === now.getFullYear() && month > now.getMonth() + 1) return true
@@ -169,8 +172,7 @@ export function DashboardClient({ property, mortgage, transactions, yearStatuses
   const categories   = new Set<string>(transactions.map((t) => t.category))
   const neededKeys   = keyCategories(!!mortgage)
   const missingKey   = neededKeys.filter((c) => !categories.has(c))
-  const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
-  const isPartialYear = year === purchaseYear || year === currentYear()
+  const isPartialYear = year === rentalStartYear(property) || year === currentYear()
 
   const loanBalanceSub = !mortgage ? 'No loan · paid cash'
     : equity.balanceSource === 'statement'
@@ -385,7 +387,7 @@ export function DashboardClient({ property, mortgage, transactions, yearStatuses
           <div className="mt-4 grid grid-cols-4 gap-1.5 sm:grid-cols-6 xl:grid-cols-4">
             {MONTHS.map((m, i) => {
               const monthNum  = i + 1
-              const locked    = isMonthLockedForIncome(year, monthNum, property.purchase_date)
+              const locked    = isMonthLockedForIncome(year, monthNum, rentalStartDate(property), isFormerHome(property))
               const rent      = rentByMonth.get(monthNum)
               const hasIncome = rent !== undefined
               return (
