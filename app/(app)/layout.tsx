@@ -16,5 +16,6 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   const properties = (propertiesData ?? []) as Property[]
 
-  return <AppShell properties={properties}>{children}</AppShell>
+  // Demo visitors are anonymous users with their own copy of the sample data (see app/demo/route.ts).
+  return <AppShell properties={properties} isDemo={user.is_anonymous === true}>{children}</AppShell>
 }
