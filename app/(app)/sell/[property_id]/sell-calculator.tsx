@@ -16,7 +16,8 @@ import {
   depreciableAssets, depreciationForYear, accumulatedDepreciation, totalDepreciableBasis, buildingPct,
   RESIDENTIAL_LIFE_YEARS, type DepreciableAsset,
 } from '@/lib/depreciation'
-import { gainAtZeroRate, zeroRateCeiling } from '@/lib/tax'
+import { zeroRateCeiling } from '@/lib/tax'
+import { saleTax, type SaleTax } from '@/lib/sale-tax'
 import { STATE_TAX, stateInfo, defaultStateRate, guessStateFromAddress, stateRateHint } from '@/lib/state-tax'
 import { keepPeriod, compareKeepVsSell, keepDefaults, type KeepAssumptions } from '@/lib/keep-vs-sell'
 import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction, AmortizationEntry } from '@/lib/types'
@@ -50,6 +51,7 @@ interface TaxState {
   recaptureRate: number
   stateCode: string | null   // two-letter state, or null when not picked
   stateTaxRate: number       // percent, applied to the whole gain; 0 = no state tax
+  suspendedLosses: number    // past rental losses not yet deducted (Form 8582), released at sale
   deprMode: 'total' | 'per_year'
   deprTotal: number
   deprPerYear: Record<number, number>
@@ -91,6 +93,8 @@ interface SaleContext {
   assets: DepreciableAsset[]
   upfrontInvested: number
   costBasis: number   // purchase price + closing costs + capital improvements
+  rentToDate: number  // rent − operating costs − interest since purchase (already earned)
+  futureOperatingCF?: (year: number) => number  // the same, from now through December of `year`
 }
 
 interface TaxResults {
@@ -101,6 +105,12 @@ interface TaxResults {
   remainingGain: number      // gain − recapturedAmount — portion taxed at CG rates
   gainAt0pct: number
   gainAt15pct: number
+  gainAt20pct: number
+  recaptureRatePct: number   // effective rate on the depreciation part of the gain
+  niit: number               // 3.8% net investment income tax
+  lossSavings: number        // federal tax saved on other income by released losses
+  lossesUsed: number
+  incomeEntered: boolean
   capitalGainsTax: number
   recaptureTax: number
   caGainTax: number
@@ -136,7 +146,8 @@ function initTaxState(assets: DepreciableAsset[], address: string | null): TaxSt
   // Per-year straight-line depreciation (mid-month convention) through this month.
   const perYear: Record<number, number> = {}
   for (let y = firstYear; y <= currentYear; y++) {
-    perYear[y] = Math.round(depreciationForYear(assets, y, y === currentYear ? currentMonth : 12))
+    // A sale this month counts half the month (mid-month convention on disposal).
+    perYear[y] = Math.round(depreciationForYear(assets, y, y === currentYear ? currentMonth - 0.5 : 12))
   }
   const formulaTotal = Object.values(perYear).reduce((sum, v) => sum + v, 0)
 
@@ -149,6 +160,7 @@ function initTaxState(assets: DepreciableAsset[], address: string | null): TaxSt
     recaptureRate: 25,
     stateCode: guessStateFromAddress(address),
     stateTaxRate: defaultStateRate(guessStateFromAddress(address)),
+    suspendedLosses: 0,
     deprMode: 'per_year',
     deprTotal: formulaTotal,
     deprPerYear: perYear,
@@ -189,6 +201,7 @@ function compute(
   capitalImprovements: number,
   principalPaid: number,
   assets: DepreciableAsset[],
+  rentToDate = 0,
 ): CalcResults {
   const downPayment = property.down_payment
   const closingCosts = property.closing_costs
@@ -224,14 +237,16 @@ function compute(
   const safeRate   = Math.min(pctRate, 0.99)
   const fixedCosts = form.title_escrow_fee + form.home_warranty_offer + totalConcessions + totalPrep
   const breakEvenLoan       = (loanBalance + fixedCosts) / (1 - safeRate)
-  const breakEvenInvestment = (loanBalance + totalInvested + fixedCosts) / (1 - safeRate)
-  const breakEven50k        = breakEvenInvestment + 50000
+  // Rent already earned (after costs and interest) counts toward getting your money back,
+  // and each extra dollar of price loses the percentage selling costs.
+  const breakEvenInvestment = (loanBalance + totalInvested - rentToDate + fixedCosts) / (1 - safeRate)
+  const breakEven50k        = (loanBalance + totalInvested - rentToDate + fixedCosts + 50000) / (1 - safeRate)
 
   const baseCostBasis     = Number(purchasePrice) + Number(closingCosts ?? 0) + capitalImprovements
   const today             = new Date()
   const depreciableBasis  = totalDepreciableBasis(assets)
   const annualDepr        = depreciableBasis / RESIDENTIAL_LIFE_YEARS
-  const totalDepreciation = accumulatedDepreciation(assets, today.getFullYear(), today.getMonth() + 1)
+  const totalDepreciation = accumulatedDepreciation(assets, today.getFullYear(), today.getMonth() + 0.5)
   const adjustedCostBasis = baseCostBasis - totalDepreciation
   const taxableGain       = sp - allCosts - adjustedCostBasis
 
@@ -255,36 +270,27 @@ function yearsOwnedSince(purchaseDateStr: string): number {
   return Math.max(0.001, (Date.now() - pd.getTime()) / (365.25 * 24 * 60 * 60 * 1000))
 }
 
-// Binary search: find sale price where after-tax profit = targetProfit
+// Binary search: the sale price where profit after tax = targetProfit. Profit counts
+// the rent already earned (after costs and interest), as the sale report's total does.
 function findAfterTaxBreakeven(
   targetProfit: number,
   loanBalance: number,
   totalInvested: number,
+  rentToDate: number,
   adjustedCostBasis: number,
-  effectiveDepreciation: number,
-  pctRate: number,         // commission + transfer tax as decimal
+  pctRate: number,           // commission + transfer tax as decimal
   fixedSellingCosts: number, // fixed dollar costs (title, concessions, prep)
-  recaptureRate: number,   // e.g. 0.25
-  cgRate: number,          // e.g. 0.15
-  stateRate: number,       // e.g. 0.093; pass 0 to exclude
+  taxOnGain: (gain: number) => number,
 ): number {
-  let low = loanBalance * 0.5
-  let high = loanBalance * 5
+  let low = 0
+  let high = Math.max(loanBalance, totalInvested, 100000) * 5
 
   for (let i = 0; i < 100; i++) {
     const mid = (low + high) / 2
     const sellingCosts = mid * pctRate + fixedSellingCosts
     const netBeforeTax = mid - sellingCosts - loanBalance
     const gain = mid - sellingCosts - adjustedCostBasis
-
-    let tax = 0
-    if (gain > 0) {
-      const recaptured = Math.min(effectiveDepreciation, gain)
-      const remaining = gain - recaptured
-      tax = recaptured * recaptureRate + remaining * cgRate + gain * stateRate
-    }
-
-    const actualProfit = netBeforeTax - tax - totalInvested
+    const actualProfit = netBeforeTax - taxOnGain(gain) - totalInvested + rentToDate
 
     if (actualProfit < targetProfit) {
       low = mid
@@ -296,6 +302,22 @@ function findAfterTaxBreakeven(
   }
 
   return Math.ceil((low + high) / 2)
+}
+
+// Tax on a sale's gain with the owner's tax situation (see lib/sale-tax.ts).
+function taxFor(taxState: TaxState, year: number, gain: number, depreciation: number): SaleTax {
+  return saleTax({
+    year,
+    status: taxState.filingStatus,
+    taxableIncome: taxState.estimatedIncome,
+    gain,
+    depreciation,
+    suspendedLosses: taxState.suspendedLosses,
+    stateRatePct: taxState.stateTaxRate,
+    custom: taxState.activeTab === 'custom'
+      ? { recapturePct: taxState.recaptureRate, cgPct: taxState.cgRate }
+      : null,
+  })
 }
 
 
@@ -315,9 +337,14 @@ interface ProjectionYear {
   capitalGainsTax: number
   federalTax: number
   stateTax: number
+  niit: number
+  lossSavings: number
   totalTax: number
   netAfterTax: number
-  saleGain: number
+  rentToDate: number       // rent after costs and interest, already earned
+  rentFuture: number       // the same, from now until the sale
+  saleGain: number         // profit: after-tax cash − everything put in + rent earned
+  tax: SaleTax
 }
 
 function computeProjectionYear(
@@ -337,7 +364,8 @@ function computeProjectionYear(
   const principalPaid = mortgage ? Math.max(0, Number(mortgage.original_balance) - loanBalance) : 0
   const totalInvested = ctx.upfrontInvested + principalPaid
 
-  const accumulatedDepr = accumulatedDepreciation(ctx.assets, year)
+  // Sold in December: the sale month counts half (mid-month convention on disposal).
+  const accumulatedDepr = accumulatedDepreciation(ctx.assets, year, 11.5)
   const adjustedBasis = ctx.costBasis - accumulatedDepr
 
   const pctRate = (form.listing_agent_pct + (form.seller_pays_buyers ? form.buyers_agent_pct : 0) + form.transfer_tax_pct) / 100
@@ -348,37 +376,19 @@ function computeProjectionYear(
   const netBeforeTax = salePrice - sellingCosts - loanBalance
   const taxableGain = salePrice - sellingCosts - adjustedBasis
 
-  // BUG 3 FIX: store recaptureTax and capitalGainsTax separately for correct drill-down display
-  let recapturedAmount = 0, remainingGain = 0, recaptureTax = 0, capitalGainsTax = 0, federalTax = 0, stateTax = 0
-
-  if (taxableGain > 0) {
-    const isEstimate = taxState.activeTab === 'estimate'
-    const recaptureRate = isEstimate ? 0.25 : taxState.recaptureRate / 100
-
-    recapturedAmount = Math.min(accumulatedDepr, taxableGain)
-    remainingGain = taxableGain - recapturedAmount
-    recaptureTax = recapturedAmount * recaptureRate
-
-    if (isEstimate && taxState.estimatedIncome > 0) {
-      const gainAt0 = gainAtZeroRate(year, taxState.filingStatus, taxState.estimatedIncome, recapturedAmount, remainingGain)
-      capitalGainsTax = (remainingGain - gainAt0) * 0.15
-    } else {
-      capitalGainsTax = remainingGain * (isEstimate ? 0.15 : taxState.cgRate / 100)
-    }
-    federalTax = recaptureTax + capitalGainsTax
-
-    stateTax = taxableGain * stateRate(taxState)
-  }
-
-  const totalTax = federalTax + stateTax
-  const netAfterTax = netBeforeTax - totalTax
-  const saleGain = netAfterTax - totalInvested
+  const t = taxFor(taxState, year, taxableGain, accumulatedDepr)
+  const netAfterTax = netBeforeTax - t.totalTax
+  const rentToDate = ctx.rentToDate
+  const rentFuture = ctx.futureOperatingCF ? ctx.futureOperatingCF(year) : 0
+  const saleGain = netAfterTax - totalInvested + rentToDate + rentFuture
 
   return {
     year, n, salePrice, loanBalance, sellingCosts, netBeforeTax,
     accumulatedDepr, adjustedBasis, taxableGain,
-    recapturedAmount, remainingGain, recaptureTax, capitalGainsTax,
-    federalTax, stateTax, totalTax, netAfterTax, saleGain,
+    recapturedAmount: t.recaptured, remainingGain: t.remaining,
+    recaptureTax: t.recaptureTax, capitalGainsTax: t.capitalGainsTax, lossSavings: t.lossSavings,
+    federalTax: t.federalTax, stateTax: t.stateTax, niit: t.niit, totalTax: t.totalTax,
+    netAfterTax, rentToDate, rentFuture, saleGain, tax: t,
   }
 }
 
@@ -396,28 +406,61 @@ interface OperatingData {
   missingYears: number[]
 }
 
-// State tax: one rate on the whole gain (states have no separate recapture rate).
-function stateRate(taxState: TaxState): number {
-  return Math.max(0, taxState.stateTaxRate) / 100
-}
 
 function stateTaxLabel(taxState: TaxState): string {
   const info = stateInfo(taxState.stateCode)
   return info ? `${info.name} tax` : 'State tax'
 }
 
-// Federal rates used by the break-even search: the flat estimate rates, or the user's own.
-function federalRates(taxState: TaxState): { recapture: number; cg: number } {
-  return taxState.activeTab === 'custom'
-    ? { recapture: taxState.recaptureRate / 100, cg: taxState.cgRate / 100 }
-    : { recapture: 0.25, cg: 0.15 }
+interface TaxLine { label: string; amount: number; saving?: boolean; display?: string }
+
+const pct = (n: number) => `${Number(n.toFixed(1))}%`
+
+// The federal lines of a sale's tax, shared by the tax card and both reports.
+function federalTaxLines(t: Pick<TaxResults,
+  'recapturedAmount' | 'recaptureTax' | 'recaptureRatePct' | 'gainAt0pct' | 'gainAt15pct' | 'gainAt20pct' |
+  'remainingGain' | 'capitalGainsTax' | 'niit' | 'lossSavings' | 'incomeEntered'>, taxState: TaxState): TaxLine[] {
+  const L: TaxLine[] = []
+  if (t.recapturedAmount > 0) {
+    const how = t.incomeEntered ? 'your bracket, at most 25%' : pct(t.recaptureRatePct)
+    L.push({ label: `Depreciation recapture (${formatUSD(t.recapturedAmount)} at ${how})`, amount: t.recaptureTax })
+  }
+  if (taxState.activeTab === 'custom') {
+    if (t.remainingGain > 0) L.push({ label: `Capital gains (${formatUSD(t.remainingGain)} × ${taxState.cgRate}%)`, amount: t.capitalGainsTax })
+  } else {
+    if (t.gainAt0pct > 0) L.push({ label: `Capital gains (0% on ${formatUSD(t.gainAt0pct)})`, amount: 0 })
+    if (t.gainAt15pct > 0) L.push({ label: `Capital gains (15% on ${formatUSD(t.gainAt15pct)})`, amount: t.gainAt15pct * 0.15 })
+    if (t.gainAt20pct > 0) L.push({ label: `Capital gains (20% on ${formatUSD(t.gainAt20pct)})`, amount: t.gainAt20pct * 0.2 })
+  }
+  if (t.niit > 0) L.push({ label: 'Net investment income tax (3.8%)', amount: t.niit })
+  if (t.lossSavings > 0) L.push({ label: 'Past rental losses released', amount: t.lossSavings, saving: true })
+  return L
+}
+
+// The same lines from a projection year's tax.
+function saleTaxLines(t: SaleTax, taxState: TaxState): TaxLine[] {
+  const lines = federalTaxLines({
+    recapturedAmount: t.recaptured, recaptureTax: t.recaptureTax, recaptureRatePct: t.recaptureRatePct,
+    gainAt0pct: t.gainAt0, gainAt15pct: t.gainAt15, gainAt20pct: t.gainAt20, remainingGain: t.remaining,
+    capitalGainsTax: t.capitalGainsTax, niit: t.niit, lossSavings: t.lossSavings, incomeEntered: t.incomeEntered,
+  }, taxState)
+  const st = stateTaxLine({ taxableGain: t.gain, lossesUsed: t.lossesUsed, stateTax: t.stateTax }, taxState)
+  return st ? [...lines, { ...st, label: `${stateTaxLabel(taxState)}: ${st.label}` }] : lines
+}
+
+function stateTaxLine(t: Pick<TaxResults, 'taxableGain' | 'lossesUsed' | 'stateTax'>, taxState: TaxState): TaxLine | null {
+  if (taxState.stateTaxRate <= 0) return null
+  const base = Math.max(0, t.taxableGain - t.lossesUsed)
+  const what = t.lossesUsed > 0 ? `Gain less released losses (${formatUSD(base)}` : `Whole gain (${formatUSD(t.taxableGain)}`
+  return { label: `${what} × ${taxState.stateTaxRate}%)`, amount: t.stateTax }
 }
 
 interface BreakEven {
   loan: number              // pays off the loan and selling costs, nothing more
-  investment: number        // after tax, gets back everything you put in
+  investment: number        // after tax, gets back everything you put in (rent earned counts)
   investmentPreTax: number
   profit50k: number         // after tax, $50,000 more than you put in
+  profit50kPreTax: number
 }
 
 function breakEvenPrices(
@@ -427,18 +470,23 @@ function breakEvenPrices(
   totalInvested: number,
   adjustedCostBasis: number,
   depreciation: number,
+  rentToDate: number,
 ): BreakEven {
   const pctRate = (form.listing_agent_pct + (form.seller_pays_buyers ? form.buyers_agent_pct : 0) + form.transfer_tax_pct) / 100
   const safeRate = Math.min(pctRate, 0.99)
   const fixed = form.title_escrow_fee + form.home_warranty_offer + form.buyer_credit + form.repair_credit +
     form.cleaning + form.staging + form.presale_repairs + form.photography + form.landscaping + form.other_prep
-  const { recapture, cg } = federalRates(taxState)
-  const args = [loanBalance, totalInvested, adjustedCostBasis, depreciation, pctRate, fixed, recapture, cg, stateRate(taxState)] as const
+  const year = new Date().getFullYear()
+  const taxOnGain = (gain: number) => taxFor(taxState, year, gain, depreciation).totalTax
+  const search = (target: number) =>
+    findAfterTaxBreakeven(target, loanBalance, totalInvested, rentToDate, adjustedCostBasis, pctRate, fixed, taxOnGain)
+  const preTax = (target: number) => (loanBalance + totalInvested - rentToDate + fixed + target) / (1 - safeRate)
   return {
     loan: (loanBalance + fixed) / (1 - safeRate),
-    investment: findAfterTaxBreakeven(0, ...args),
-    investmentPreTax: (loanBalance + totalInvested + fixed) / (1 - safeRate),
-    profit50k: findAfterTaxBreakeven(50000, ...args),
+    investment: search(0),
+    investmentPreTax: preTax(0),
+    profit50k: search(50000),
+    profit50kPreTax: preTax(50000),
   }
 }
 
@@ -451,84 +499,31 @@ function computeTax(
 
   const adjustedCostBasis = baseCostBasis - effectiveDepreciation
   const taxableGain       = salePrice - allCosts - adjustedCostBasis
+  const t = taxFor(taxState, new Date().getFullYear(), isFinite(taxableGain) ? taxableGain : 0, effectiveDepreciation)
+  const noTaxOwed = !isFinite(taxableGain) || taxableGain <= 0
 
-  if (!isFinite(taxableGain) || taxableGain <= 0) {
-    return {
-      adjustedCostBasis, taxableGain, effectiveDepreciation,
-      recapturedAmount: 0, remainingGain: 0,
-      gainAt0pct: 0, gainAt15pct: 0,
-      capitalGainsTax: 0, recaptureTax: 0,
-      caGainTax: 0, caRecaptureTax: 0, stateTax: 0,
-      totalTax: 0,
-      netCashBeforeTax: grossProceeds,
-      netCashAfterTax: grossProceeds,
-      trueInvestmentProfit: netProfit,
-      afterTaxNetProfit: netProfit, afterTaxAnnualized: 0,
-      noTaxOwed: true,
-    }
-  }
-
-  const isEstimate    = taxState.activeTab === 'estimate'
-  const recaptureRate = isEstimate ? 25 : taxState.recaptureRate
-
-  // Recapture cannot exceed the actual taxable gain
-  const recapturedAmount = Math.min(effectiveDepreciation, taxableGain)
-  const remainingGain    = taxableGain - recapturedAmount
-  const recaptureTax     = recapturedAmount * (recaptureRate / 100)
-
-  let gainAt0pct: number
-  let gainAt15pct: number
-  let capitalGainsTax: number
-  let caGainTax = 0
-  const caRecaptureTax = 0  // states tax the whole gain at one rate
-  let stateTax = 0
-
-  if (isEstimate) {
-    // Federal CG applies only to remaining gain after recapture
-    if (taxState.estimatedIncome === 0) {
-      // No income entered — conservative default: apply 15% to remaining gain
-      gainAt0pct      = 0
-      gainAt15pct     = remainingGain
-      capitalGainsTax = remainingGain * 0.15
-    } else {
-      // Ordinary income fills the 0% bracket first, then the recaptured gain.
-      gainAt0pct       = gainAtZeroRate(new Date().getFullYear(), taxState.filingStatus, taxState.estimatedIncome, recapturedAmount, remainingGain)
-      gainAt15pct      = remainingGain - gainAt0pct
-      capitalGainsTax  = gainAt15pct * 0.15
-    }
-
-  } else {
-    // Tab B: user-supplied flat rates — CG applies to remaining gain after recapture
-    gainAt0pct      = 0
-    gainAt15pct     = remainingGain
-    capitalGainsTax = Math.max(0, remainingGain * (taxState.cgRate / 100))
-  }
-
-  // State: the whole taxable gain at the state rate — no separate recapture line
-  caGainTax = Math.max(0, taxableGain * stateRate(taxState))
-  stateTax  = caGainTax
-
-  const totalTax = capitalGainsTax + recaptureTax + stateTax
-
+  const totalTax             = t.totalTax
   const netCashAfterTax      = grossProceeds - totalTax
   const trueInvestmentProfit = netCashAfterTax - totalInvested
-  const afterTaxNetProfit    = trueInvestmentProfit
-  const afterTaxAnnualized   = totalInvested > 0
+  const afterTaxAnnualized   = totalInvested > 0 && !noTaxOwed
     ? (Math.pow(Math.max(0.0001, netCashAfterTax / totalInvested), 1 / yearsOwned) - 1) * 100
     : 0
 
   return {
     adjustedCostBasis, taxableGain, effectiveDepreciation,
-    recapturedAmount, remainingGain,
-    gainAt0pct, gainAt15pct,
-    capitalGainsTax, recaptureTax,
-    caGainTax, caRecaptureTax, stateTax,
+    recapturedAmount: t.recaptured, remainingGain: t.remaining,
+    gainAt0pct: t.gainAt0, gainAt15pct: t.gainAt15, gainAt20pct: t.gainAt20,
+    recaptureRatePct: t.recaptureRatePct, niit: t.niit, lossSavings: t.lossSavings,
+    lossesUsed: t.lossesUsed, incomeEntered: t.incomeEntered,
+    capitalGainsTax: t.capitalGainsTax, recaptureTax: t.recaptureTax,
+    caGainTax: t.stateTax, caRecaptureTax: 0, stateTax: t.stateTax,
     totalTax,
     netCashBeforeTax: grossProceeds,
     netCashAfterTax,
     trueInvestmentProfit,
-    afterTaxNetProfit, afterTaxAnnualized,
-    noTaxOwed: false,
+    afterTaxNetProfit: noTaxOwed ? netProfit : trueInvestmentProfit,
+    afterTaxAnnualized,
+    noTaxOwed,
   }
 }
 
@@ -909,20 +904,18 @@ function generateReportText(
     D, r('Net cash before tax:', formatUSD(results.grossProceeds)),
   )
   if (taxState.includeTax && !taxResults.noTaxOwed) {
-    const fed = federalRates(taxState)
     const stateLabel = stateTaxLabel(taxState)
+    const sl = stateTaxLine(taxResults, taxState)
     L.push(
       '',
       '  TAX BREAKDOWN',
       '  Federal Tax',
-      r(`  Recapture (${formatUSD(taxResults.recapturedAmount)} × ${fed.recapture * 100}%):`, neg(taxResults.recaptureTax)),
-      r(`  Capital gains (${formatUSD(taxResults.gainAt15pct)} × ${fed.cg * 100}%):`, taxResults.capitalGainsTax > 0 ? neg(taxResults.capitalGainsTax) : '$0'),
-      r('  Federal total:', neg(taxResults.recaptureTax + taxResults.capitalGainsTax)),
+      ...federalTaxLines(taxResults, taxState).map((x) =>
+        r(`  ${x.label}:`, x.saving ? `+${formatUSD(x.amount)}` : x.amount > 0 ? neg(x.amount) : '$0')),
+      r('  Federal total:', neg(taxResults.totalTax - taxResults.stateTax)),
       '',
       `  ${stateLabel}`,
-      taxState.stateTaxRate > 0
-        ? r(`  Whole gain (${formatUSD(taxResults.taxableGain)} × ${taxState.stateTaxRate}%):`, neg(taxResults.caGainTax))
-        : '  No state income tax on this gain',
+      sl ? r(`  ${sl.label}:`, neg(sl.amount)) : '  No state income tax on this gain',
       '',
       r('Total estimated tax:', neg(taxResults.totalTax)),
       r('Filing status:', taxState.filingStatus === 'MFJ' ? 'Married Filing Jointly' : 'Single / HOH'),
@@ -1031,7 +1024,7 @@ function generateReportText(
     `  (${formatUSD(results.salePrice)} − ${formatUSD(results.allCosts)} − ${formatUSD(taxResults.adjustedCostBasis)})`,
   )
   {
-    const be = breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr)
+    const be = breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr, operatingData.operatingCF)
     const atInvestment = be.investment
     const at50k        = be.profit50k
     L.push(
@@ -1047,6 +1040,10 @@ function generateReportText(
       '',
       r('Make $50K profit (after tax):', `~${formatUSD(at50k)}`),
       r('  Pre-tax equivalent:', formatUSD(results.breakEven50k)),
+    )
+    if (operatingData.operatingCF !== 0) L.push(
+      '',
+      `  These count ${formatUSD(operatingData.operatingCF)} of rent kept so far (after costs and interest).`,
     )
   }
   L.push(
@@ -1169,18 +1166,17 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
             <div>
               <p className="text-[10px] font-semibold tracking-[0.07em] uppercase text-[var(--text-muted)] mb-2">Federal Tax</p>
               <div className="pl-3 border-l-2 border-[var(--border-subtle)]">
-                <DocRow
-                  label={`Recapture (${formatUSD(taxResults.recapturedAmount)} × ${federalRates(taxState).recapture * 100}%)`}
-                  value={`−${formatUSD(taxResults.recaptureTax)}`}
-                  negative
-                />
-                <DocRow
-                  label={`Capital gains (${formatUSD(taxResults.gainAt15pct)} × ${federalRates(taxState).cg * 100}%)`}
-                  value={taxResults.capitalGainsTax > 0 ? `−${formatUSD(taxResults.capitalGainsTax)}` : '$0'}
-                  negative={taxResults.capitalGainsTax > 0}
-                />
+                {federalTaxLines(taxResults, taxState).map((x) => (
+                  <DocRow
+                    key={x.label}
+                    label={x.label}
+                    value={x.saving ? `+${formatUSD(x.amount)}` : x.amount > 0 ? `−${formatUSD(x.amount)}` : '$0'}
+                    negative={!x.saving && x.amount > 0}
+                    positive={x.saving}
+                  />
+                ))}
               </div>
-              <DocSubtotal label="Federal total" value={`−${formatUSD(taxResults.recaptureTax + taxResults.capitalGainsTax)}`} negative />
+              <DocSubtotal label="Federal total" value={`−${formatUSD(taxResults.totalTax - taxResults.stateTax)}`} negative />
             </div>
             {/* State */}
             <div>
@@ -1189,7 +1185,7 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
                 <>
                   <div className="pl-3 border-l-2 border-[var(--border-subtle)]">
                     <DocRow
-                      label={`Whole gain (${formatUSD(taxResults.taxableGain)} × ${taxState.stateTaxRate}%)`}
+                      label={stateTaxLine(taxResults, taxState)?.label ?? ""}
                       value={`−${formatUSD(taxResults.caGainTax)}`}
                       negative
                     />
@@ -1442,7 +1438,7 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
 
         {/* Break-Even */}
         {(() => {
-          const be = breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr)
+          const be = breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr, operatingData.operatingCF)
           const atInvestment = be.investment
           const at50k        = be.profit50k
           return (
@@ -1482,6 +1478,11 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
                 <DocNote>Pre-tax equivalent: {formatUSD(results.breakEven50k)}</DocNote>
                 {results.salePrice >= at50k && <DocNote>✓ Covered at current price</DocNote>}
               </div>
+              {operatingData.operatingCF !== 0 && (
+                <DocNote>
+                  These count {formatUSD(operatingData.operatingCF)} of rent kept so far (after costs and interest).
+                </DocNote>
+              )}
             </>
           )
         })()}
@@ -1540,6 +1541,24 @@ function StateTaxPicker({ taxState, onChange }: {
           : 'Pick your state, or type your rate. No state tax is applied until you do.'}
       </p>
     </div>
+  )
+}
+
+function TaxLineRows({ lines }: { lines: TaxLine[] }) {
+  return (
+    <>
+      {lines.map((x) => (
+        <div key={x.label} className="flex justify-between gap-3 mb-1.5">
+          <span className="text-[var(--text-secondary)]">{x.label}</span>
+          <span className={cn(
+            'font-medium tabular-nums shrink-0',
+            x.saving ? 'text-[var(--positive)]' : x.amount > 0 ? 'text-[var(--negative)]' : 'text-[var(--text-muted)]',
+          )}>
+            {x.display ?? (x.saving ? `+${formatUSD(x.amount)}` : x.amount > 0 ? `−${formatUSD(x.amount)}` : '$0')}
+          </span>
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -1656,9 +1675,22 @@ function CapGainsTaxCard({
                 </p>
               ) : (
                 <p className="text-[11px] text-[var(--accent)] mt-1.5">
-                  Enter your estimated income for a more accurate rate. Currently applying 15% to the full gain.
+                  Enter your income for your real rates. Until then this uses 25% on depreciation and 15% on the rest, with no 3.8% tax.
                 </p>
               )}
+            </div>
+            <div>
+              <label className="text-[12px] font-medium text-[var(--text-secondary)] block mb-1">
+                Past rental losses you couldn&apos;t deduct
+              </label>
+              <p className="text-[11px] text-[var(--text-muted)] mb-1.5 leading-snug">
+                The carryover on Form 8582 from your last return. Selling the whole property frees these losses to offset this year&apos;s income. Leave at 0 if you have none.
+              </p>
+              <MoneyInput
+                value={taxState.suspendedLosses}
+                onChange={(v) => onTaxStateChange({ suspendedLosses: v })}
+                placeholder="0"
+              />
             </div>
             <StateTaxPicker taxState={taxState} onChange={onTaxStateChange} />
           </div>
@@ -1757,47 +1789,22 @@ function CapGainsTaxCard({
 
                     {/* Federal tax */}
                     <p className="text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-2">Federal Tax</p>
-                    <div className="flex justify-between mb-1.5">
-                      <span className="text-[var(--text-secondary)]">
-                        Recapture (25%{hasPrice ? ` on ${formatUSD(taxResults.recapturedAmount)}` : ''})
-                      </span>
-                      <span className="text-[var(--negative)] font-medium tabular-nums">
-                        {hasPrice ? `−${formatUSD(taxResults.recaptureTax)}` : '—'}
-                      </span>
-                    </div>
-                    {hasPrice && taxResults.gainAt0pct > 0 && (
-                      <div className="flex justify-between mb-1.5">
-                        <span className="text-[var(--text-secondary)]">
-                          Capital gains (0% on {formatUSD(taxResults.gainAt0pct)})
-                        </span>
-                        <span className="text-[var(--positive)] font-medium tabular-nums">$0</span>
-                      </div>
+                    {hasPrice ? (
+                      <TaxLineRows lines={federalTaxLines(taxResults, taxState)} />
+                    ) : (
+                      <p className="text-[12px] text-[var(--text-muted)] mb-1.5">Enter a sale price to see the tax.</p>
                     )}
-                    <div className="flex justify-between mb-1.5">
-                      <span className="text-[var(--text-secondary)]">
-                        Capital gains (15%{hasPrice ? ` on ${formatUSD(taxResults.gainAt15pct)}` : ''})
-                      </span>
-                      <span className={cn(
-                        'font-medium tabular-nums',
-                        hasPrice && taxResults.capitalGainsTax > 0 ? 'text-[var(--negative)]/80' : 'text-[var(--text-muted)]',
-                      )}>
-                        {hasPrice ? (taxResults.capitalGainsTax > 0 ? `−${formatUSD(taxResults.capitalGainsTax)}` : '$0') : '—'}
-                      </span>
-                    </div>
 
                     {/* State tax */}
                     <div className="pt-2 mt-2 border-t border-[var(--border-subtle)]">
                       <p className="text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-2">{stateTaxLabel(taxState)}</p>
-                      <div className="flex justify-between mb-1">
-                        <span className="text-[var(--text-secondary)]">
-                          Whole gain ({taxState.stateTaxRate}%{hasPrice ? ` on ${formatUSD(taxResults.taxableGain)}` : ''})
-                        </span>
-                        <span className="text-[var(--negative)]/80 font-medium tabular-nums">
-                          {hasPrice ? (taxResults.caGainTax > 0 ? `−${formatUSD(taxResults.caGainTax)}` : '$0') : '—'}
-                        </span>
-                      </div>
+                      {hasPrice && stateTaxLine(taxResults, taxState) && (
+                        <TaxLineRows lines={[stateTaxLine(taxResults, taxState)!]} />
+                      )}
                       <p className="text-[11px] text-[var(--text-muted)] leading-snug">
-                        States tax the whole gain as ordinary income. Change the state or rate above.
+                        {taxState.stateTaxRate > 0
+                          ? 'States tax the whole gain as ordinary income. Change the state or rate above.'
+                          : 'No state income tax on this gain. Change the state above.'}
                       </p>
                     </div>
 
@@ -1868,28 +1875,12 @@ function CapGainsTaxCard({
                       <span className="text-[var(--text-secondary)]">Taxable gain</span>
                       <span className="text-[var(--text-primary)] tabular-nums font-medium">{formatUSD(Math.max(0, taxResults.taxableGain))}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">
-                        Recapture ({taxState.recaptureRate}% on {formatUSD(taxResults.recapturedAmount)})
-                      </span>
-                      <span className="text-[var(--negative)] tabular-nums">−{formatUSD(taxResults.recaptureTax)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">
-                        Capital gains ({taxState.cgRate}% on {formatUSD(taxResults.remainingGain)})
-                      </span>
-                      <span className={cn('tabular-nums', taxResults.capitalGainsTax > 0 ? 'text-[var(--negative)]' : 'text-[var(--text-muted)]')}>
-                        {taxResults.capitalGainsTax > 0 ? `−${formatUSD(taxResults.capitalGainsTax)}` : '$0'}
-                      </span>
-                    </div>
-                    {taxState.stateTaxRate > 0 && (
-                      <div className="flex justify-between">
-                        <span className="text-[var(--text-secondary)]">
-                          {stateTaxLabel(taxState)} ({taxState.stateTaxRate}% on {formatUSD(taxResults.taxableGain)})
-                        </span>
-                        <span className="text-[var(--negative)] tabular-nums">−{formatUSD(taxResults.caGainTax)}</span>
-                      </div>
-                    )}
+                    <TaxLineRows lines={[
+                      ...(taxResults.lossesUsed > 0 ? [{ label: 'Gain lowered by past rental losses', amount: 0, display: `−${formatUSD(taxResults.lossesUsed)} gain` }] : []),
+                      { label: `Depreciation recapture (${taxState.recaptureRate}% on ${formatUSD(taxResults.recapturedAmount)})`, amount: taxResults.recaptureTax },
+                      { label: `Capital gains (${taxState.cgRate}% on ${formatUSD(taxResults.remainingGain)})`, amount: taxResults.capitalGainsTax },
+                      ...(stateTaxLine(taxResults, taxState) ? [{ ...stateTaxLine(taxResults, taxState)!, label: `${stateTaxLabel(taxState)}: ${stateTaxLine(taxResults, taxState)!.label}` }] : []),
+                    ]} />
                     <div className="flex justify-between pt-2 border-t border-[var(--border-subtle)]">
                       <span className="font-semibold text-[var(--text-secondary)]">Total tax estimate</span>
                       <span className="text-[var(--negative)] font-semibold tabular-nums">−{formatUSD(taxResults.totalTax)}</span>
@@ -1898,6 +1889,7 @@ function CapGainsTaxCard({
                 </>
               )}
               <p className="text-[11px] text-[var(--text-muted)] leading-snug border-t border-[var(--border-subtle)] pt-3">
+                Your own rates replace the bracket math, so the 3.8% net investment income tax is not added here.
                 ⚠ This is an estimate. Actual taxes depend on your total income, filing status, and prior depreciation claimed. Consult a CPA before selling.
               </p>
             </div>
@@ -1959,29 +1951,33 @@ function KeepVsSellPanel({ show, onToggle, a, onChange, basisYear }: {
 }) {
   return (
     <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-5 py-4 mb-5">
-      <div className="flex items-start justify-between gap-4">
+      <p className="text-[13px] font-medium text-[var(--text-primary)]">Rent until you sell</p>
+      <p className="text-[12px] text-[var(--text-muted)] mt-0.5 leading-snug max-w-[460px]">
+        Each year&apos;s profit counts the rent you keep until that sale, after these costs and your mortgage interest.
+      </p>
+      <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <SmallNumberInput label="Rent per month" prefix="$" value={a.monthlyRent} onChange={(v) => onChange({ monthlyRent: v })} step={50} />
+        <SmallNumberInput label="Costs per month, not the mortgage" prefix="$" value={a.monthlyCosts} onChange={(v) => onChange({ monthlyCosts: v })} step={25} />
+        <SmallNumberInput label="Rent grows" suffix="%/yr" value={a.rentGrowthPct} onChange={(v) => onChange({ rentGrowthPct: v })} step={0.5} max={20} />
+        <SmallNumberInput label="Costs grow" suffix="%/yr" value={a.costGrowthPct} onChange={(v) => onChange({ costGrowthPct: v })} step={0.5} max={20} />
+      </div>
+      <p className="text-[11px] text-[var(--text-muted)] leading-snug mt-2">
+        {basisYear
+          ? `Rent and costs start from your ${basisYear} records. Costs cover property tax, insurance, HOA, repairs and the like; mortgage interest and principal come from your loan schedule.`
+          : 'Enter your expected rent and costs. Costs cover property tax, insurance, HOA, repairs and the like; mortgage interest and principal come from your loan schedule.'}
+      </p>
+      <div className="flex items-start justify-between gap-4 mt-4 pt-4 border-t border-[var(--border-subtle)]">
         <div>
-          <p className="text-[13px] font-medium text-[var(--text-primary)]">Keep renting it vs sell now</p>
+          <p className="text-[13px] font-medium text-[var(--text-primary)]">Compare with selling now</p>
           <p className="text-[12px] text-[var(--text-muted)] mt-0.5 leading-snug max-w-[460px]">
-            Adds the rent you&apos;d collect and the costs you&apos;d pay until each sale year, and compares that with selling today and investing the cash.
+            Compares keeping it until each sale year with selling today and investing the cash.
           </p>
         </div>
         <Toggle checked={show} onChange={onToggle} />
       </div>
       {show && (
-        <div className="mt-4 space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <SmallNumberInput label="Rent per month" prefix="$" value={a.monthlyRent} onChange={(v) => onChange({ monthlyRent: v })} step={50} />
-            <SmallNumberInput label="Costs per month, not the mortgage" prefix="$" value={a.monthlyCosts} onChange={(v) => onChange({ monthlyCosts: v })} step={25} />
-            <SmallNumberInput label="If sold, cash earns" suffix="%/yr" value={a.investReturnPct} onChange={(v) => onChange({ investReturnPct: v })} step={0.5} max={30} />
-            <SmallNumberInput label="Rent grows" suffix="%/yr" value={a.rentGrowthPct} onChange={(v) => onChange({ rentGrowthPct: v })} step={0.5} max={20} />
-            <SmallNumberInput label="Costs grow" suffix="%/yr" value={a.costGrowthPct} onChange={(v) => onChange({ costGrowthPct: v })} step={0.5} max={20} />
-          </div>
-          <p className="text-[11px] text-[var(--text-muted)] leading-snug">
-            {basisYear
-              ? `Rent and costs start from your ${basisYear} records. Costs cover property tax, insurance, HOA, repairs and the like; mortgage interest and principal come from your loan schedule.`
-              : 'Enter your expected rent and costs. Costs cover property tax, insurance, HOA, repairs and the like; mortgage interest and principal come from your loan schedule.'}
-          </p>
+        <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <SmallNumberInput label="If sold, cash earns" suffix="%/yr" value={a.investReturnPct} onChange={(v) => onChange({ investReturnPct: v })} step={0.5} max={30} />
         </div>
       )}
     </div>
@@ -2079,13 +2075,27 @@ function FutureSaleProjections({
   // Refs for tab-key navigation between inputs
   const inputRefs = React.useRef<Record<number, HTMLInputElement | null>>({})
 
+  const schedule = React.useMemo(
+    () => (mortgage ? generateAmortizationSchedule(mortgage, ctx.loanInputs) : []),
+    [mortgage, ctx.loanInputs],
+  )
+  const currentMonth = new Date().getMonth() + 1
+
+  // Profit in a later year counts the rent you keep until then: rent less costs and
+  // interest from next month through December of the sale year (principal is already
+  // counted as money put in).
+  const ctxR: SaleContext = React.useMemo(() => ({
+    ...ctx,
+    futureOperatingCF: (year: number) => keepPeriod(schedule, currentYear, currentMonth, year, keepA).operatingCF,
+  }), [ctx, schedule, currentYear, currentMonth, keepA])
+
   const projRows: (ProjectionYear | null)[] = React.useMemo(() => {
     return projYears.map((year) => {
       const price = projPrices[year]
       if (!price || price <= 0) return null
-      return computeProjectionYear(year, price, form, taxState, mortgage, currentYear, ctx)
+      return computeProjectionYear(year, price, form, taxState, mortgage, currentYear, ctxR)
     })
-  }, [projPrices, projYears, form, taxState, mortgage, currentYear, ctx])
+  }, [projPrices, projYears, form, taxState, mortgage, currentYear, ctxR])
 
   const anyEntered = projYears.some((y) => (projPrices[y] ?? 0) > 0)
 
@@ -2093,10 +2103,6 @@ function FutureSaleProjections({
   const firstProfitRow = projRows.find((r) => r && r.saleGain > 0) ?? null
   const first50kRow = projRows.find((r) => r && r.saleGain >= 50000) ?? null
 
-  const schedule = React.useMemo(
-    () => (mortgage ? generateAmortizationSchedule(mortgage, ctx.loanInputs) : []),
-    [mortgage, ctx.loanInputs],
-  )
   // Loan paid-off year from schedule
   const loanPayoffYear = schedule.length ? schedule[schedule.length - 1].year : null
 
@@ -2123,10 +2129,9 @@ function FutureSaleProjections({
 
   // "Now" row numbers
   const nowNetAfterTax = taxState.includeTax ? taxResults.netCashAfterTax : results.grossProceeds
-  const nowSaleGain = nowNetAfterTax - results.totalInvested
+  const nowSaleGain = nowNetAfterTax - results.totalInvested + ctx.rentToDate
 
   // Keep vs sell: always after tax on both sides, so the two paths compare fairly.
-  const currentMonth = new Date().getMonth() + 1
   const sellNowCash = results.salePrice > 0 ? taxResults.netCashAfterTax : null
   function keepFor(year: number, laterSaleCash: number) {
     if (sellNowCash === null) return null
@@ -2168,10 +2173,13 @@ function FutureSaleProjections({
     L.push(`  Depreciable basis: ${formatUSD(deprBasis)}  |  ${formatUSD(deprBasis / RESIDENTIAL_LIFE_YEARS)}/yr over ${RESIDENTIAL_LIFE_YEARS} years`)
     for (let i = 0; i < projYears.length; i++) {
       const year = projYears[i]
-      const depr = accumulatedDepreciation(ctx.assets, year)
+      const depr = accumulatedDepreciation(ctx.assets, year, 11.5)
       const capped = depr >= deprBasis - 0.5
       L.push(`  ${year}: ${formatUSD(depr)}${capped ? '  (fully depreciated)' : ''}`)
     }
+    L.push('')
+    L.push(`Profit counts ${formatUSD(ctx.rentToDate)} of rent kept so far, plus rent of ${formatUSD(keepA.monthlyRent)}/mo`)
+    L.push(`less costs of ${formatUSD(keepA.monthlyCosts)}/mo and mortgage interest until each sale.`)
     L.push('')
     L.push('⚠ Projections assume current tax rates and no additional capital')
     L.push('  improvements. Consult CPA.')
@@ -2248,7 +2256,7 @@ function FutureSaleProjections({
           taxState={taxState}
           mortgage={mortgage}
           currentLoanBalance={currentLoanBalance}
-          ctx={ctx}
+          ctx={ctxR}
           defaultValue={form.sale_price || Number(property.current_value) || Math.round(currentLoanBalance * 1.4)}
           keep={showKeep ? { a: keepA, schedule } : null}
         />
@@ -2550,33 +2558,7 @@ function FutureSaleProjections({
                                     <span className="text-[var(--text-secondary)]">Taxable gain</span>
                                     <span className="text-[var(--text-primary)] tabular-nums">{formatUSD(r.taxableGain)}</span>
                                   </div>
-                                  <div className="flex justify-between">
-                                    <span className="text-[var(--text-secondary)]">
-                                      Federal recapture ({taxState.activeTab === 'custom' ? taxState.recaptureRate : 25}% × {formatUSD(r.recapturedAmount)})
-                                    </span>
-                                    <span className="text-[var(--negative)] tabular-nums">−{formatUSD(r.recaptureTax)}</span>
-                                  </div>
-                                  <div className="flex justify-between">
-                                    <span className="text-[var(--text-secondary)]">
-                                      Federal CG ({taxState.activeTab === 'custom' ? taxState.cgRate : 15}% × {formatUSD(r.remainingGain)})
-                                    </span>
-                                    <span className="text-[var(--negative)] tabular-nums">
-                                      {r.capitalGainsTax > 0 ? `−${formatUSD(r.capitalGainsTax)}` : '$0'}
-                                    </span>
-                                  </div>
-                                  {r.remainingGain > 0 && (
-                                    <div className="rounded px-3 py-1.5 bg-[var(--accent-soft)] border border-[var(--accent-border)]">
-                                      <p className="text-[11px] text-[var(--accent)]">
-                                        Capital gains rate applies to {formatUSD(r.remainingGain)} of gain — exceeds accumulated depreciation of {formatUSD(r.accumulatedDepr)}
-                                      </p>
-                                    </div>
-                                  )}
-                                  <div className="flex justify-between">
-                                    <span className="text-[var(--text-secondary)]">
-                                      {stateTaxLabel(taxState)} ({taxState.stateTaxRate}% × {formatUSD(r.taxableGain)})
-                                    </span>
-                                    <span className="text-[var(--negative)] tabular-nums">−{formatUSD(r.stateTax)}</span>
-                                  </div>
+                                  <TaxLineRows lines={saleTaxLines(r.tax, taxState)} />
                                   <div className="flex justify-between pt-1.5 border-t border-[var(--border-subtle)]">
                                     <span className="font-semibold text-[var(--text-secondary)]">Total tax</span>
                                     <span className="font-semibold text-[var(--negative)] tabular-nums">−{formatUSD(r.totalTax)}</span>
@@ -2590,6 +2572,18 @@ function FutureSaleProjections({
                                   <span className={cn('font-bold tabular-nums', r.netAfterTax >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>{formatUSD(r.netAfterTax)}</span>
                                 </div>
                                 <div className="flex justify-between">
+                                  <span className="text-[var(--text-secondary)]">− Money put in (down payment, closing costs, improvements, principal)</span>
+                                  <span className="text-[var(--negative)] tabular-nums">−{formatUSD(r.netAfterTax - r.saleGain + r.rentToDate + r.rentFuture)}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-[var(--text-secondary)]">+ Rent kept so far (after costs and interest)</span>
+                                  <span className={cn('tabular-nums', r.rentToDate >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>{signedUSD(r.rentToDate)}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-[var(--text-secondary)]">+ Rent until the {year} sale (after costs and interest)</span>
+                                  <span className={cn('tabular-nums', r.rentFuture >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>{signedUSD(r.rentFuture)}</span>
+                                </div>
+                                <div className="flex justify-between pt-1.5 border-t border-[var(--border-subtle)]">
                                   <span className="text-[var(--text-secondary)]">True profit</span>
                                   <span className={cn('font-semibold tabular-nums', r.saleGain >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')}>
                                     {r.saleGain >= 0 ? '+' : ''}{formatUSD(r.saleGain)}
@@ -3014,7 +3008,7 @@ interface ValueOutcome {
   price: number
   cash: number      // cash at closing (after tax when tax is on)
   tax: number
-  profit: number    // cash − everything put in
+  profit: number    // cash − everything put in + rent kept so far
 }
 
 function RangePriceInput({ label, value, auto, onChange, onReset, autoLabel }: {
@@ -3040,10 +3034,11 @@ function RangePriceInput({ label, value, auto, onChange, onReset, autoLabel }: {
   )
 }
 
-function ValueRangeCard({ outcomes, breakEven, afterTax }: {
+function ValueRangeCard({ outcomes, breakEven, afterTax, rentToDate }: {
   outcomes: ValueOutcome[]
   breakEven: number
   afterTax: boolean
+  rentToDate: number
 }) {
   if (outcomes.length !== 3) return null
   const tone = (n: number) => (n >= 0 ? 'text-[var(--positive)]' : 'text-[var(--negative)]')
@@ -3052,7 +3047,7 @@ function ValueRangeCard({ outcomes, breakEven, afterTax }: {
       <div className="flex items-baseline justify-between mb-3 gap-3 flex-wrap">
         <p className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)]">If the home sells for</p>
         <p className="text-[12px] text-[var(--text-muted)]">
-          Break even after tax at <span className="font-medium text-[var(--text-secondary)]">~{formatUSD(breakEven)}</span>
+          Break even{afterTax ? ' after tax' : ''} at <span className="font-medium text-[var(--text-secondary)]">~{formatUSD(breakEven)}</span>
         </p>
       </div>
       <div className="grid grid-cols-[auto_1fr_1fr_1fr] gap-x-4 gap-y-2 text-[13px] items-baseline">
@@ -3084,7 +3079,7 @@ function ValueRangeCard({ outcomes, breakEven, afterTax }: {
         ))}
       </div>
       <p className="text-[11px] text-[var(--text-muted)] leading-snug mt-3">
-        Profit is the cash left after everything you put in: down payment, closing costs, improvements and principal paid. Rent and costs while you owned it are in Section 3 below.
+        Profit is the cash left after everything you put in (down payment, closing costs, improvements and principal paid), plus the {formatUSD(rentToDate)} of rent you kept so far after costs and interest. Section 3 below has the details.
       </p>
     </div>
   )
@@ -3230,8 +3225,8 @@ export function SellCalculator({
   }, [property.purchase_date])
 
   const results = useMemo(() =>
-    compute(form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets),
-    [form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets],
+    compute(form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF),
+    [form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF],
   )
 
   const saleCtx = useMemo((): SaleContext => ({
@@ -3239,7 +3234,8 @@ export function SellCalculator({
     assets: deprAssets,
     upfrontInvested: results.upfrontInvested,
     costBasis: results.baseCostBasis,
-  }), [loanInputs, deprAssets, results.upfrontInvested, results.baseCostBasis])
+    rentToDate: operatingData.operatingCF,
+  }), [loanInputs, deprAssets, results.upfrontInvested, results.baseCostBasis, operatingData.operatingCF])
 
   const effectiveDepr = useMemo(() => computeEffectiveDepreciation(taxState), [taxState])
 
@@ -3256,11 +3252,11 @@ export function SellCalculator({
         scenario: s,
         results: compute(
           scenarioToForm(s),
-          currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets,
+          currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF,
         ),
       }
     }).filter(Boolean) as { scenario: SaleScenario; results: CalcResults }[]
-  }, [compareIds, scenarios, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets])
+  }, [compareIds, scenarios, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF])
 
   const set = useCallback(<K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -3297,8 +3293,8 @@ export function SellCalculator({
                      form.cleaning + form.staging + form.presale_repairs + form.photography + form.landscaping + form.other_prep
   const breakEvenPreview = Math.round((currentLoanBalance + fixedCosts) / (1 - Math.min(pctRate, 0.99)))
   const breakEven = useMemo(
-    () => breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr),
-    [form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr],
+    () => breakEvenPrices(form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr, operatingData.operatingCF),
+    [form, taxState, currentLoanBalance, results.totalInvested, taxResults.adjustedCostBasis, effectiveDepr, operatingData.operatingCF],
   )
 
   // Low / likely / high: the same sale run at three prices.
@@ -3312,12 +3308,12 @@ export function SellCalculator({
       { label: 'High', price: highPrice },
     ].map(({ label, price }) => {
       const f = { ...form, sale_price: price, buyer_credit: buyerCreditIsAuto ? price * 0.01 : form.buyer_credit }
-      const r = compute(f, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets)
+      const r = compute(f, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF)
       const t = computeTax(r, taxState, effectiveDepr)
       const cash = taxState.includeTax ? t.netCashAfterTax : r.grossProceeds
-      return { label, price, cash, tax: taxState.includeTax ? t.totalTax : 0, profit: cash - r.totalInvested }
+      return { label, price, cash, tax: taxState.includeTax ? t.totalTax : 0, profit: cash - r.totalInvested + operatingData.operatingCF }
     })
-  }, [hasPrice, lowPrice, highPrice, form, buyerCreditIsAuto, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, taxState, effectiveDepr])
+  }, [hasPrice, lowPrice, highPrice, form, buyerCreditIsAuto, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, taxState, effectiveDepr, operatingData.operatingCF])
 
   async function handleSave() {
     if (!saveName.trim()) return
@@ -3431,7 +3427,7 @@ export function SellCalculator({
             <div className="overflow-x-auto pb-1">
               <div className="flex gap-2 min-w-max">
                 {scenarios.map((s) => {
-                  const sr = compute(scenarioToForm(s), currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets)
+                  const sr = compute(scenarioToForm(s), currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF)
                   const isActive = activeScenarioId === s.id
                   return (
                     <div
@@ -3854,7 +3850,7 @@ export function SellCalculator({
             <EmptyStatePanel />
           ) : (
             <>
-            <ValueRangeCard outcomes={rangeOutcomes} breakEven={breakEven.investment} afterTax={taxState.includeTax} />
+            <ValueRangeCard outcomes={rangeOutcomes} breakEven={taxState.includeTax ? breakEven.investment : results.breakEvenInvestment} afterTax={taxState.includeTax} rentToDate={operatingData.operatingCF} />
             <SaleReport
               results={results}
               taxResults={taxResults}
