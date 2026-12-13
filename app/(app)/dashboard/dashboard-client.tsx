@@ -13,7 +13,7 @@ import { getYearScheduleTotals, buildLoanInputs } from '@/lib/amortization'
 import { summarizeTransactions } from '@/lib/cashflow'
 import { createClient } from '@/lib/supabase/client'
 import { formatUSD, MONTHS, currentYear } from '@/lib/format'
-import { KEY_CATEGORIES, type Transaction, type YearStatus, type YearlyMortgageSummary } from '@/lib/types'
+import { keyCategories, type Transaction, type YearStatus, type YearlyMortgageSummary } from '@/lib/types'
 import type { Property, Mortgage } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -49,7 +49,7 @@ function isMonthLockedForIncome(year: number, month: number, purchaseDate: strin
 export function DashboardClient({ properties, property, mortgage, transactions, yearStatuses, year, years, yearlySummaries, extraPrincipalTxns }: Props) {
   const router = useRouter()
   const loanInputs = buildLoanInputs(mortgage, extraPrincipalTxns, yearlySummaries)
-  const equity = mortgage ? computeCurrentEquity(property, mortgage, loanInputs) : null
+  const equity = computeCurrentEquity(property, mortgage, loanInputs)
 
   const [quickAddOpen, setQuickAddOpen]     = useState(false)
   const [quickAddConfig, setQuickAddConfig] = useState<QuickAddConfig>({})
@@ -129,13 +129,14 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
   }
 
   const categories   = new Set<string>(transactions.map((t) => t.category))
-  const missingKey   = (KEY_CATEGORIES as readonly string[]).filter((c) => !categories.has(c))
+  const neededKeys   = keyCategories(!!mortgage)
+  const missingKey   = neededKeys.filter((c) => !categories.has(c))
   const purchaseYear = new Date(property.purchase_date + 'T12:00:00').getFullYear()
   const isPartialYear = year === purchaseYear || year === currentYear()
 
   const maxBar = Math.max(totalIncome, totalExpenses, 1)
 
-  const loanBalanceSub = !equity ? ''
+  const loanBalanceSub = !mortgage ? 'No loan · paid cash'
     : equity.balanceSource === 'statement'
       ? 'From your statement balance + schedule'
       : equity.balanceSource === '1098'
@@ -261,7 +262,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
             {isPartialYear && <Badge variant="outline" className="text-xs border-[var(--border)] text-[var(--text-secondary)]">Partial year</Badge>}
             {missingKey.length === 0
               ? <span className="text-xs text-[var(--positive)]">Data complete</span>
-              : missingKey.length < KEY_CATEGORIES.length
+              : missingKey.length < neededKeys.length
                 ? <span className="text-xs text-[var(--accent)]">Partial — {missingKey.length} categories missing</span>
                 : <span className="text-xs text-[var(--text-muted)]">No data entered for {year}</span>
             }
@@ -279,8 +280,9 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
       {year === currentYear() && (
         <div className="rounded-lg border border-[var(--neutral)]/25 bg-[var(--bg-elevated)] px-4 py-3">
           <p className="text-sm text-[var(--neutral)] leading-relaxed">
-            {year} is in progress. Numbers are estimated from your mortgage schedule + entries so far.
-            Enter your 1098 in January {year + 1} for exact figures.
+            {year} is in progress. {mortgage
+              ? <>Numbers are estimated from your mortgage schedule + entries so far. Enter your 1098 in January {year + 1} for exact figures.</>
+              : <>Numbers come from your entries so far.</>}
           </p>
         </div>
       )}
@@ -486,7 +488,7 @@ export function DashboardClient({ properties, property, mortgage, transactions, 
               </div>
               <Row label="Loan balance" value={formatUSD(equity.currentLoanBalance)} sub={loanBalanceSub} />
               <div className="border-t border-[var(--border-subtle)]" />
-              <Row label="Down payment"   value={formatUSD(equity.downPayment)} />
+              <Row label={mortgage ? 'Down payment' : 'Paid in cash'} value={formatUSD(equity.downPayment)} />
               <Row label="Principal paid" value={formatUSD(equity.principalPaid)} />
               <Row
                 label="Appreciation"

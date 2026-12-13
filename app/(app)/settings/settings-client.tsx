@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Pencil, AlertTriangle } from 'lucide-react'
 import { formatUSD, formatPercent } from '@/lib/format'
 import { generateMortgageTransactions } from '@/lib/mortgage-auto-gen'
+import { LOAN_TERM_OPTIONS } from '@/lib/onboarding'
 import { computeMonthlyPI } from '@/lib/amortization'
 import type { Property, Mortgage } from '@/lib/types'
 
@@ -232,8 +233,9 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
                     <Select value={mortForm.term_months} onValueChange={(v) => setMortForm((f) => ({ ...f, term_months: v ?? '360' }))}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="360">30 years</SelectItem>
-                        <SelectItem value="180">15 years</SelectItem>
+                        {LOAN_TERM_OPTIONS.map((o) => (
+                          <SelectItem key={o.months} value={String(o.months)}>{o.label}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </Field>

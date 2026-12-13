@@ -68,7 +68,7 @@ export default async function DashboardPage({
   const extraPrincipalTxns = allAsTransactions.filter((t) => t.category === 'extra_principal')
   const yearStatuses: Record<number, YearStatus> = {}
   for (const y of years) {
-    yearStatuses[y] = getYearStatus(allAsTransactions as Transaction[], y)
+    yearStatuses[y] = getYearStatus(allAsTransactions as Transaction[], y, !!mortgage)
   }
 
   return (
