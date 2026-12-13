@@ -54,6 +54,7 @@ export default async function TransactionsPage({
 
   return (
     <TransactionsClient
+      key={property.id}
       properties={properties}
       property={property}
       transactions={(transactions ?? []) as Transaction[]}

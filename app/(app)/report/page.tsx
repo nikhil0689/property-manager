@@ -39,5 +39,5 @@ export default async function ReportPage({
 
   const report = buildPropertyReport(property, mortgage, transactions, summaries)
 
-  return <ReportClient property={property} report={report} />
+  return <ReportClient key={property.id} property={property} report={report} />
 }

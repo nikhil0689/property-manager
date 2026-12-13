@@ -35,6 +35,7 @@ export default async function SettingsPage({
 
   return (
     <SettingsClient
+      key={property.id}
       properties={properties}
       property={property}
       mortgage={(mortgages?.[0] ?? null) as Mortgage | null}

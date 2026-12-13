@@ -75,6 +75,7 @@ export default async function DashboardPage({
 
   return (
     <DashboardClient
+      key={property.id}
       properties={properties}
       property={property}
       mortgage={mortgage}

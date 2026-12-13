@@ -55,6 +55,7 @@ export default async function YearSummaryPage({
 
   return (
     <YearSummaryClient
+      key={property.id}
       property={property}
       transactions={(txnResult.data ?? []) as Transaction[]}
       year={year}
