@@ -26,6 +26,20 @@ export interface ReportYear {
   cashOnCash: number | null     // cashFlowAfterInterest ÷ cash invested so far, %
 }
 
+export interface ReportEquity {
+  loanBalance: number
+  purchasePrice: number
+  atPurchasePrice: number       // purchase price − loan balance: down payment + principal paid
+  estimate: {                   // the owner's own estimate of today's value, if entered
+    value: number
+    source: string | null
+    date: string | null         // YYYY-MM-DD the estimate was entered or dated
+  } | null
+  atEstimate: number | null     // estimate − loan balance
+  appreciation: number | null   // estimate − purchase price
+  appreciationPct: number | null
+}
+
 export interface PropertyReport {
   asOf: string
   years: ReportYear[]
@@ -45,6 +59,30 @@ export interface PropertyReport {
     balanceSource: 'statement' | '1098' | 'schedule'
     principalPaid: number
     yearsOwned: number
+  }
+  equity: ReportEquity
+}
+
+/**
+ * Equity today, with no selling costs or tax (those live on Sell Now).
+ * At purchase price it is the down payment plus principal paid; at the
+ * owner's estimate it adds the change in value.
+ */
+export function reportEquity(property: Property, loanBalance: number): ReportEquity {
+  const purchasePrice = Number(property.purchase_price)
+  const value = Number(property.current_value)
+  const estimate = value > 0
+    ? { value, source: property.current_value_source ?? null, date: property.current_value_date?.slice(0, 10) ?? null }
+    : null
+  const appreciation = estimate ? estimate.value - purchasePrice : null
+  return {
+    loanBalance,
+    purchasePrice,
+    atPurchasePrice: purchasePrice - loanBalance,
+    estimate,
+    atEstimate: estimate ? estimate.value - loanBalance : null,
+    appreciation,
+    appreciationPct: appreciation !== null && purchasePrice > 0 ? (appreciation / purchasePrice) * 100 : null,
   }
 }
 
@@ -146,6 +184,7 @@ export function buildPropertyReport(
       principalPaid: mortgage ? Number(mortgage.original_balance) - loanBalance : 0,
       yearsOwned,
     },
+    equity: reportEquity(property, loanBalance),
   }
 }
 
@@ -168,5 +207,19 @@ export function reportToCsv(report: PropertyReport): string {
     'Total', n(t.income), '', n(t.operatingExpenses), '', n(t.interest), '', n(t.principal),
     n(t.capitalImprovements), n(t.initialCash), '', n(t.netCash), '', n(t.depreciation), '', '',
   ])
+  const e = report.equity
+  const est = e.estimate
+  rows.push(
+    [],
+    ['Equity today (no selling costs or tax)'],
+    ['Loan balance', n(e.loanBalance)],
+    ['Purchase price', n(e.purchasePrice)],
+    ['Equity at purchase price', n(e.atPurchasePrice)],
+    ['Your estimated value', est ? n(est.value) : ''],
+    ['Estimate source and date', est ? [est.source, est.date].filter(Boolean).join(' ') : ''],
+    ['Equity at your estimate', n(e.atEstimate)],
+    ['Appreciation', n(e.appreciation)],
+    ['Appreciation %', n(e.appreciationPct)],
+  )
   return [head, ...rows].map((r) => r.map((c) => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(',')).join('\n')
 }

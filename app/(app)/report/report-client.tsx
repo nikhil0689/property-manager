@@ -1,7 +1,10 @@
 'use client'
 
+import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { IconDownload, IconPrinter } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
+import { createClient } from '@/lib/supabase/client'
 import { formatUSD } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { reportToCsv, type PropertyReport } from '@/lib/report'
@@ -52,6 +55,8 @@ export function ReportClient({ property, report }: { property: Property; report:
         <Stat label="Money out" value={formatUSD(t.cashIn)} sub="Every dollar spent, including down payment and principal" />
         <Stat label="Net cash flow" value={signed(t.netCash)} tone={t.netCash >= 0 ? 'pos' : 'neg'} sub="Money in minus money out" />
       </section>
+
+      <EquitySection property={property} report={report} />
 
       {/* Money in and out */}
       <section className="rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5">
@@ -141,5 +146,156 @@ function Row({ label, value, strong, tone }: { label: string; value: string; str
         {value}
       </span>
     </div>
+  )
+}
+
+const VALUE_SOURCES = ['My estimate', 'Zillow', 'Redfin', 'Appraisal', 'Other']
+
+function formatDate(d: string) {
+  return new Date(d.slice(0, 10) + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+}
+
+function ageInMonths(d: string, asOf: string) {
+  const a = new Date(d.slice(0, 10) + 'T12:00:00')
+  const b = new Date(asOf + 'T12:00:00')
+  return (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth())
+}
+
+function ageLabel(months: number) {
+  if (months <= 0) return 'this month'
+  if (months < 12) return `${months} month${months === 1 ? '' : 's'} ago`
+  const y = Math.floor(months / 12)
+  return `about ${y} year${y === 1 ? '' : 's'} ago`
+}
+
+// Equity today, with no selling costs or tax: those stay on Sell Now.
+function EquitySection({ property, report }: { property: Property; report: PropertyReport }) {
+  const router = useRouter()
+  const e = report.equity
+  const est = e.estimate
+  const [editing, setEditing] = useState(false)
+  const [valueInput, setValueInput] = useState(est ? String(Math.round(est.value)) : '')
+  const [source, setSource] = useState(est?.source && VALUE_SOURCES.includes(est.source) ? est.source : 'My estimate')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function save(value: number | null) {
+    setSaving(true)
+    setError(null)
+    const { error: err } = await createClient()
+      .from('properties')
+      .update({
+        current_value:        value,
+        current_value_source: value ? source : null,
+        current_value_date:   value ? new Date().toLocaleDateString('en-CA') : null, // YYYY-MM-DD, local
+      })
+      .eq('id', property.id)
+    setSaving(false)
+    if (err) {
+      setError('Could not save the estimate. Try again.')
+      return
+    }
+    setEditing(false)
+    router.refresh()
+  }
+
+  function onSave() {
+    const v = parseFloat(valueInput.replace(/[^0-9.]/g, ''))
+    if (!v || v <= 0) {
+      setError('Enter a value above zero.')
+      return
+    }
+    save(v)
+  }
+
+  const age = est?.date ? ageInMonths(est.date, report.asOf) : null
+
+  return (
+    <section className="rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5 break-inside-avoid">
+      <h2 className="text-sm font-semibold text-[var(--text-primary)]">Equity built so far</h2>
+      <p className="text-xs text-[var(--text-muted)] mt-1 mb-3">
+        Home value minus the {formatUSD(e.loanBalance)} you owe today, {BALANCE_SOURCE_LABEL[report.snapshot.balanceSource]}.
+        No selling costs or tax here; Sell Now has those.
+      </p>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Stat
+          label="At purchase price"
+          value={signed(e.atPurchasePrice)}
+          sub={`${formatUSD(e.purchasePrice)} purchase price${
+            Math.abs(e.atPurchasePrice - (Number(property.down_payment) + report.snapshot.principalPaid)) < 1
+              ? ', so this is your down payment plus principal paid' : ''}`}
+        />
+        <Stat
+          label="At your estimate"
+          value={e.atEstimate === null ? '—' : signed(e.atEstimate)}
+          tone={e.atEstimate !== null && e.atEstimate > e.atPurchasePrice ? 'pos' : undefined}
+          sub={est
+            ? `${formatUSD(est.value)}${est.source ? `, ${est.source}` : ''}${est.date ? `, entered ${formatDate(est.date)}` : ''}`
+            : 'No estimate entered yet'}
+        />
+        <Stat
+          label="Appreciation"
+          value={e.appreciation === null ? '—' : signed(e.appreciation)}
+          tone={e.appreciation === null ? undefined : e.appreciation >= 0 ? 'pos' : 'neg'}
+          sub={e.appreciationPct === null ? 'Your estimate minus the purchase price' : `${e.appreciationPct >= 0 ? '+' : '−'}${Math.abs(e.appreciationPct).toFixed(1)}% on the purchase price`}
+        />
+      </div>
+
+      {age !== null && age >= 6 && (
+        <p className="text-xs text-[var(--text-secondary)] mt-3">
+          Your estimate is from {ageLabel(age)}, so it may be out of date.
+        </p>
+      )}
+
+      <div className="mt-4 print:hidden">
+        {!editing ? (
+          <button
+            onClick={() => setEditing(true)}
+            className="text-xs text-[var(--accent)] hover:opacity-80 transition-opacity"
+          >
+            {est ? 'Update your estimate →' : 'Add your estimate of what the home would sell for →'}
+          </button>
+        ) : (
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">Estimated selling price today</label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-[13px]">$</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={valueInput}
+                  onChange={(ev) => setValueInput(ev.target.value)}
+                  onKeyDown={(ev) => { if (ev.key === 'Enter') onSave() }}
+                  placeholder={String(Math.round(e.purchasePrice))}
+                  autoFocus
+                  className="w-40 bg-[var(--bg-input)] border border-[var(--border)] rounded-lg pl-7 pr-3 py-2 text-[13px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">Source</label>
+              <select
+                value={source}
+                onChange={(ev) => setSource(ev.target.value)}
+                className="bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-2 text-[13px] text-[var(--text-primary)]"
+              >
+                {VALUE_SOURCES.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+            <Button onClick={onSave} disabled={saving || !valueInput}>{saving ? 'Saving…' : 'Save'}</Button>
+            <Button variant="outline" onClick={() => { setEditing(false); setError(null) }} disabled={saving}>Cancel</Button>
+            {est && (
+              <Button variant="ghost" onClick={() => save(null)} disabled={saving}>Remove estimate</Button>
+            )}
+            <p className="basis-full text-[11px] text-[var(--text-muted)]">
+              Saved with today&apos;s date. It&apos;s the same value the dashboard shows as your home&apos;s current value.
+            </p>
+          </div>
+        )}
+        {error && <p className="text-xs text-[var(--negative)] mt-2">{error}</p>}
+      </div>
+    </section>
   )
 }
