@@ -6,14 +6,21 @@ interface DBClient {
   from(table: string): any // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
-function buildMortgageEntries(mortgage: Mortgage, propertyId: string) {
+/** One auto-generated mortgage_pi entry per month from the first payment through the month of `now`. */
+export function buildMortgageEntries(
+  mortgage: Pick<Mortgage, 'original_balance' | 'interest_rate' | 'term_months' | 'start_date'>,
+  propertyId: string,
+  now: Date = new Date(),
+) {
   const monthlyPI = computeMonthlyPI(mortgage.original_balance, mortgage.interest_rate, mortgage.term_months)
   const startDate = new Date(mortgage.start_date + 'T12:00:00')
-  const now = new Date()
   const cutoffYear = now.getFullYear()
   const cutoffMonth = now.getMonth() + 1
 
-  const entries: object[] = []
+  const entries: {
+    property_id: string; type: 'expense'; category: 'mortgage_pi'; amount: number; entry_style: 'dated'
+    date: string; year: number; month: number; auto_generated: true
+  }[] = []
   let year = startDate.getFullYear()
   let month = startDate.getMonth() + 1
 

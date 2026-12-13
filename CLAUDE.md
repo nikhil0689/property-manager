@@ -176,6 +176,25 @@ These are the ONLY five tables. Do not create any others.
 - Subsequent logins → /dashboard
 - Multiple properties → land on last viewed property
 
+## Demo ("Try the demo" on the home page)
+- POST /demo (app/demo/route.ts) signs the visitor in as a Supabase
+  anonymous user and writes a fresh copy of the sample portfolio for
+  that user (lib/demo-seed.ts), with the visitor's own session, so the
+  normal RLS applies. Each visitor has their own copy: changes never
+  reach another visitor or a real account. No extra tables or policies.
+- Sample data: lib/demo-data.ts (buildDemoPortfolio), made up, built
+  relative to today. Three rentals: Cedar Lane House (2019, loan,
+  extra principal, 1098s, statement), Riverside Condo (2021, cash),
+  Oak Street Townhome (2025, loan, no 1098 for this year yet). Loan
+  figures come from lib/amortization.ts; demo-data.test.ts checks them.
+  Keep each property under 1,000 transactions (API page size).
+- The app shell shows a demo banner (user.is_anonymous) with
+  "Create your account" and "Exit demo"; both sign out of the demo.
+- Needs "Allow anonymous sign-ins" on in Supabase Auth. Migration 014
+  adds public.delete_expired_demo_users() (anonymous users older than
+  24 hours, rows go with them by cascade) and runs it hourly with
+  pg_cron when the Cron integration is on.
+
 ## RLS
 Enable on all tables.
 properties: owner_uid = auth.uid()

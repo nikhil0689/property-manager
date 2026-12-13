@@ -5,6 +5,8 @@ import {
 } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { Suspense } from 'react'
+import { TryDemoButton, DemoUnavailableNotice } from '@/components/try-demo-button'
 import { KeepVsSellVisual, SampleMetrics, SaleBreakdownVisual, LoanPaydownVisual } from './_landing/visuals'
 
 // Public home page. Signed-in owners never see it: the proxy sends them to /dashboard.
@@ -64,6 +66,10 @@ const STEPS = [
 
 const FAQ = [
   {
+    q: 'What is in the demo?',
+    a: 'A made-up owner with three rentals: a house bought in 2019 with a loan, a condo bought with cash, and a townhome bought in 2025. Each visitor gets a fresh copy, so feel free to add entries, enter a 1098 or delete things. Demo copies are cleared after a day.',
+  },
+  {
     q: 'Is it free?',
     a: 'Yes. Property Tracker is free for now, and you don’t need a credit card to sign up.',
   },
@@ -95,9 +101,7 @@ function Cta({ className = '' }: { className?: string }) {
       <Link href={SIGN_UP} className={cn(buttonVariants({ size: 'lg' }), 'h-11 px-5 text-[15px]')}>
         Get started free <ArrowRight className="ml-1" />
       </Link>
-      <Link href={SIGN_IN} className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'h-11 px-5 text-[15px]')}>
-        Sign in
-      </Link>
+      <TryDemoButton className="h-11 px-5 text-[15px]" />
     </div>
   )
 }
@@ -145,8 +149,9 @@ export default function HomePage() {
                 Track rent, costs and your mortgage in one place. See your real equity, what you&rsquo;d walk away with if you sold today, and whether holding on comes out ahead.
               </p>
               <Cta className="mt-8" />
+              <Suspense fallback={null}><DemoUnavailableNotice /></Suspense>
               <ul className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-[13px] text-[var(--text-secondary)]">
-                {['No credit card', 'Works for cash purchases', 'Your data stays private'].map((t) => (
+                {['Demo needs no sign-up', 'No credit card', 'Works for cash purchases', 'Your data stays private'].map((t) => (
                   <li key={t} className="flex items-center gap-1.5"><Check className="h-4 w-4 text-[var(--positive)]" />{t}</li>
                 ))}
               </ul>
@@ -256,7 +261,7 @@ export default function HomePage() {
           </div>
           <p className="flex max-w-xl items-start gap-2 leading-relaxed">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-            Figures are estimates based on what you enter. They are not tax, legal or financial advice. The sample property on this page is made up.
+            Figures are estimates based on what you enter. They are not tax, legal or financial advice. The sample property on this page and the properties in the demo are made up.
           </p>
         </div>
       </footer>

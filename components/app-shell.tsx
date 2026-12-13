@@ -6,7 +6,7 @@ import { usePathname, useSearchParams, useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
   IconLayoutDashboard, IconArrowsExchange, IconSettings, IconCalculator, IconReportAnalytics,
-  IconLogout, IconMenu2, IconX, IconBuildingEstate, IconChevronDown,
+  IconLogout, IconMenu2, IconX, IconBuildingEstate, IconChevronDown, IconFlask,
 } from '@tabler/icons-react'
 import { cn } from '@/lib/utils'
 import type { Property } from '@/lib/types'
@@ -21,6 +21,7 @@ const NAV_ITEMS = [
 
 interface ShellProps {
   properties: Property[]
+  isDemo?: boolean
   children: React.ReactNode
 }
 
@@ -32,12 +33,13 @@ interface SidebarProps {
   onNavigateToProperty: (id: string) => void
   onSignOut: () => void
   onClose?: () => void
+  isDemo?: boolean
 }
 
 // ── Sidebar content — defined outside to avoid "component in render" lint error
 function SidebarContent({
   properties, currentProperty, pathname, propertyLink,
-  onNavigateToProperty, onSignOut, onClose,
+  onNavigateToProperty, onSignOut, onClose, isDemo,
 }: SidebarProps) {
   return (
     <div className="flex flex-col h-full">
@@ -114,15 +116,43 @@ function SidebarContent({
           className="flex items-center gap-[10px] px-3 py-2 rounded-lg text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)] w-full transition-all duration-150"
         >
           <IconLogout size={16} className="shrink-0" />
-          Sign out
+          {isDemo ? 'Exit demo' : 'Sign out'}
         </button>
       </div>
     </div>
   )
 }
 
+// ── Demo banner: tells visitors this is sample data and how to leave ─────────
+function DemoBanner({ onExit }: { onExit: (next: string) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] text-[12px] sm:text-[13px] shrink-0 print:hidden">
+      <span className="flex items-center gap-1.5 font-semibold text-[var(--accent)]">
+        <IconFlask size={15} className="shrink-0" /> Demo
+      </span>
+      <span className="text-[var(--text-secondary)] min-w-0 flex-1 basis-[220px]">
+        Sample data for a made-up owner. Change anything you like: it&rsquo;s your own copy, cleared after a day.
+      </span>
+      <span className="flex items-center gap-2 ml-auto">
+        <button
+          onClick={() => onExit('/login?mode=signup')}
+          className="rounded-md bg-[var(--accent)] px-2.5 py-1 font-semibold text-[#0F0E0D] hover:brightness-110 transition-all duration-150"
+        >
+          Create your account
+        </button>
+        <button
+          onClick={() => onExit('/')}
+          className="rounded-md border border-[var(--accent-border)] px-2.5 py-1 text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150"
+        >
+          Exit demo
+        </button>
+      </span>
+    </div>
+  )
+}
+
 // ── Inner shell (uses useSearchParams) ───────────────────────────────────────
-function AppShellInner({ properties, children }: ShellProps) {
+function AppShellInner({ properties, isDemo = false, children }: ShellProps) {
   const pathname     = usePathname()
   const searchParams = useSearchParams()
   const router       = useRouter()
@@ -133,10 +163,15 @@ function AppShellInner({ properties, children }: ShellProps) {
   const propertyId      = searchParams.get('propertyId')
   const currentProperty = (propertyId ? properties.find((p) => p.id === propertyId) : null) ?? properties[0]
 
-  async function handleSignOut() {
+  // Leaving the demo signs the visitor out of their demo copy.
+  async function signOutTo(next: string) {
     await supabase.auth.signOut()
-    router.push('/login')
+    router.push(next)
     router.refresh()
+  }
+
+  function handleSignOut() {
+    return signOutTo(isDemo ? '/' : '/login')
   }
 
   function navigateToProperty(id: string) {
@@ -160,6 +195,7 @@ function AppShellInner({ properties, children }: ShellProps) {
     propertyLink,
     onNavigateToProperty: navigateToProperty,
     onSignOut: handleSignOut,
+    isDemo,
   }
 
   return (
@@ -172,6 +208,7 @@ function AppShellInner({ properties, children }: ShellProps) {
 
       {/* ── Content column ────────────────────────────────────────────── */}
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden print:overflow-visible">
+        {isDemo && <DemoBanner onExit={signOutTo} />}
 
         {/* Top bar (hidden on lg+). Each page shows its own title, so the bar holds the brand and the property picker. */}
         <header className="lg:hidden relative flex items-center justify-between gap-3 px-4 h-14 bg-[var(--bg-surface)]/95 backdrop-blur border-b border-[var(--border)] shrink-0 z-30">
@@ -268,7 +305,7 @@ function AppShellInner({ properties, children }: ShellProps) {
 }
 
 // ── Public export wrapped in Suspense ────────────────────────────────────────
-export function AppShell({ properties, children }: ShellProps) {
+export function AppShell({ properties, isDemo, children }: ShellProps) {
   return (
     <Suspense fallback={
       <div className="flex h-screen overflow-hidden bg-[var(--bg-base)]">
@@ -276,7 +313,7 @@ export function AppShell({ properties, children }: ShellProps) {
         <div className="flex-1 overflow-auto">{children}</div>
       </div>
     }>
-      <AppShellInner properties={properties}>{children}</AppShellInner>
+      <AppShellInner properties={properties} isDemo={isDemo}>{children}</AppShellInner>
     </Suspense>
   )
 }

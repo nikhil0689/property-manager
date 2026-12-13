@@ -34,6 +34,7 @@ export async function updateSession(request: NextRequest) {
     pathname === '/' ||
     pathname === '/opengraph-image' ||
     pathname === '/robots.txt' ||
+    pathname === '/demo' ||
     pathname.startsWith('/login') ||
     pathname.startsWith('/auth')
 
