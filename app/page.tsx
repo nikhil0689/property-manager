@@ -118,9 +118,9 @@ export default function HomePage() {
       {/* Header */}
       <header className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--bg-base)]/85 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
-          <Link href="/" className="flex items-center gap-2">
+          <Link href="/" className="flex shrink-0 items-center gap-2">
             <Building2 className="h-6 w-6 text-[var(--accent)]" />
-            <span className="text-[17px] font-bold">Property Tracker</span>
+            <span className="whitespace-nowrap text-[15px] font-bold sm:text-[17px]">Property Tracker</span>
           </Link>
           <nav className="flex items-center gap-2 sm:gap-3">
             <Link href={SIGN_IN} className={cn(buttonVariants({ variant: 'ghost' }), 'h-9 px-3')}>Sign in</Link>
@@ -238,7 +238,7 @@ export default function HomePage() {
         <section className="border-t border-[var(--border-subtle)]">
           <div className="mx-auto max-w-6xl px-5 py-16 sm:px-8 sm:py-20">
             <div className="rounded-2xl border border-[var(--accent-border)] bg-gradient-to-br from-[var(--bg-surface)] to-[var(--accent-soft)] px-6 py-10 sm:px-12 sm:py-14">
-              <h2 className="max-w-2xl text-[28px] sm:text-[34px] font-bold leading-tight tracking-tight">
+              <h2 className="max-w-3xl text-balance text-[28px] sm:text-[34px] font-bold leading-tight tracking-tight">
                 Find out what your rental is really worth to you.
               </h2>
               <p className="mt-4 max-w-xl text-[16px] text-[var(--text-secondary)]">Free for now. Set it up once and it keeps up with you every year.</p>
