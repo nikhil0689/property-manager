@@ -15,6 +15,7 @@ import { generateMortgageTransactions } from '@/lib/mortgage-auto-gen'
 import { LOAN_TERM_OPTIONS } from '@/lib/onboarding'
 import { computeMonthlyPI } from '@/lib/amortization'
 import type { Property, Mortgage } from '@/lib/types'
+import { useViewOnly } from '@/components/view-only'
 
 interface Props {
   properties: Property[]
@@ -24,6 +25,7 @@ interface Props {
 
 
 export function SettingsClient({ properties, property: initialProperty, mortgage: initialMortgage }: Props) {
+  const { blockIfDemo } = useViewOnly()
   const [property, setProperty] = useState(initialProperty)
   const [mortgage, setMortgage] = useState(initialMortgage)
 
@@ -63,6 +65,8 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
   const supabase = createClient()
 
   async function savePropDetails() {
+
+    if (blockIfDemo()) return
     setPropSaving(true)
     const { data } = await supabase
       .from('properties')
@@ -87,6 +91,8 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
   }
 
   async function saveMortgageTerms() {
+
+    if (blockIfDemo()) return
     if (!mortgage) return
     setMortSaving(true)
     const balance = parseFloat(mortForm.original_balance) || 0
@@ -115,6 +121,8 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
   }
 
   async function saveActualBalance(clear = false) {
+
+    if (blockIfDemo()) return
     if (!mortgage) return
     setBalanceError(null)
     const amount = parseFloat(balanceForm.actual_balance.replace(/[^0-9.]/g, ''))
@@ -143,6 +151,8 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
   }
 
   async function deleteProperty() {
+
+    if (blockIfDemo()) { setDeleteDialogOpen(false); return }
     setDeleting(true)
     await supabase.from('properties').delete().eq('id', property.id)
     const remaining = properties.filter((p) => p.id !== property.id)

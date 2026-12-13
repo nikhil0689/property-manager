@@ -21,6 +21,7 @@ import { saleTax, type SaleTax } from '@/lib/sale-tax'
 import { STATE_TAX, stateInfo, defaultStateRate, guessStateFromAddress, stateRateHint } from '@/lib/state-tax'
 import { keepPeriod, compareKeepVsSell, keepDefaults, type KeepAssumptions } from '@/lib/keep-vs-sell'
 import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction, AmortizationEntry } from '@/lib/types'
+import { useViewOnly } from '@/components/view-only'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -3096,6 +3097,7 @@ export function SellCalculator({
   yearlySummaries,
   scenarios: initialScenarios,
 }: SellCalculatorProps) {
+  const { blockIfDemo } = useViewOnly()
   const supabase = createClient()
 
   const [form, setForm]       = useState<FormState>(DEFAULT_FORM)
@@ -3316,6 +3318,8 @@ export function SellCalculator({
   }, [hasPrice, lowPrice, highPrice, form, buyerCreditIsAuto, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, taxState, effectiveDepr, operatingData.operatingCF])
 
   async function handleSave() {
+
+    if (blockIfDemo()) return
     if (!saveName.trim()) return
     setSaving(true)
     const perYearForDb = taxState.deprMode === 'per_year'
@@ -3359,6 +3363,8 @@ export function SellCalculator({
   }
 
   async function handleDeleteScenario(id: string) {
+
+    if (blockIfDemo()) return
     await supabase.from('sale_scenarios').delete().eq('id', id)
     setScenarios((prev) => prev.filter((s) => s.id !== id))
     setCompareIds((prev) => prev.filter((i) => i !== id))

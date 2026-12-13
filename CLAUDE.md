@@ -177,23 +177,28 @@ These are the ONLY five tables. Do not create any others.
 - Multiple properties → land on last viewed property
 
 ## Demo ("Try the demo" on the home page)
-- POST /demo (app/demo/route.ts) signs the visitor in as a Supabase
-  anonymous user and writes a fresh copy of the sample portfolio for
-  that user (lib/demo-seed.ts), with the visitor's own session, so the
-  normal RLS applies. Each visitor has their own copy: changes never
-  reach another visitor or a real account. No extra tables or policies.
+- One shared, view-only sample account. The demo owner
+  (DEMO_OWNER_ID in lib/demo.ts) is a banned auth user nobody can sign
+  in as. `npm run demo:load` (scripts/load-demo.ts, needs the project's
+  secret key) creates it and loads the sample portfolio once; running it
+  again changes nothing. The data is never refreshed or deleted.
+- POST /demo (app/demo/route.ts) sets the demo cookie; visitors stay
+  signed out. lib/viewer.ts getViewer() returns the signed-in user, or
+  the demo owner for a demo visitor; pages read by viewer.ownerId.
+  A signed-in user always wins over the cookie. POST /demo/exit clears it.
+- Migration 015 lets the anon role SELECT the demo owner's rows only.
+  No insert, update or delete for anon, so the database refuses demo
+  writes. Signed-in users (authenticated) never see demo rows.
+- In the UI, call useViewOnly().blockIfDemo() (components/view-only.tsx)
+  at the start of any save or delete: it shows a "view only" note.
+  Forms still open so visitors can see them. Demo pages skip the
+  mortgage catch-up writes (ensureMortgageEntriesUpToDate).
 - Sample data: lib/demo-data.ts (buildDemoPortfolio), made up, built
-  relative to today. Three rentals: Cedar Lane House (2019, loan,
-  extra principal, 1098s, statement), Riverside Condo (2021, cash),
-  Oak Street Townhome (2025, loan, no 1098 for this year yet). Loan
-  figures come from lib/amortization.ts; demo-data.test.ts checks them.
-  Keep each property under 1,000 transactions (API page size).
-- The app shell shows a demo banner (user.is_anonymous) with
-  "Create your account" and "Exit demo"; both sign out of the demo.
-- Needs "Allow anonymous sign-ins" on in Supabase Auth. Migration 014
-  adds public.delete_expired_demo_users() (anonymous users older than
-  24 hours, rows go with them by cascade) and runs it hourly with
-  pg_cron when the Cron integration is on.
+  relative to the load date. Three rentals: Cedar Lane House (2019,
+  loan, extra principal, 1098s, statement), Riverside Condo (2021,
+  cash), Oak Street Townhome (2025, loan). Loan figures come from
+  lib/amortization.ts; demo-data.test.ts checks them. Keep each
+  property under 1,000 transactions (API page size).
 
 ## RLS
 Enable on all tables.

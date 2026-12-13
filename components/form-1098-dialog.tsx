@@ -11,6 +11,7 @@ import { AlertTriangle, CheckCircle2, Trash2 } from 'lucide-react'
 import { scheduledPrincipalFromBalance } from '@/lib/amortization'
 import { formatUSD } from '@/lib/format'
 import type { Mortgage, YearlyMortgageSummary, Transaction } from '@/lib/types'
+import { useViewOnly } from '@/components/view-only'
 
 interface Props {
   open: boolean
@@ -67,6 +68,7 @@ const ESCROW_EXPENSE_CATEGORIES: { field: keyof FormState; category: string }[] 
 export function Form1098Dialog({
   open, propertyId, year, mortgage, existingSummary, yearTransactions, onClose, onSuccess,
 }: Props) {
+  const { blockIfDemo } = useViewOnly()
   const router = useRouter()
   const supabase = createClient()
 
@@ -106,6 +108,8 @@ export function Form1098Dialog({
   }
 
   async function handleSave() {
+
+    if (blockIfDemo()) return
     setError(null)
     const interestPaid   = numVal(form.interest_paid)
     const beginBalance   = numVal(form.beginning_balance)
@@ -306,6 +310,8 @@ export function Form1098Dialog({
   }
 
   async function deleteManualEntry(id: string) {
+
+    if (blockIfDemo()) return
     setPostSave((prev) => prev ? { ...prev, deletingId: id } : prev)
     await supabase.from('transactions').delete().eq('id', id)
     setPostSave((prev) => {
@@ -330,6 +336,8 @@ export function Form1098Dialog({
   }
 
   async function resolveExtraPrincipal(choice: 'keep_manual' | 'use_1098') {
+
+    if (blockIfDemo()) return
     if (!postSave) return
     if (choice === 'use_1098') {
       for (const id of postSave.manualExtraIds) {

@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { DEMO_COOKIE } from '@/lib/demo'
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request })
@@ -35,10 +36,16 @@ export async function updateSession(request: NextRequest) {
     pathname === '/opengraph-image' ||
     pathname === '/robots.txt' ||
     pathname === '/demo' ||
+    pathname === '/demo/exit' ||
     pathname.startsWith('/login') ||
     pathname.startsWith('/auth')
 
-  if (!user && !isPublic) {
+  // Demo visitors (no account) may open the app pages to look around. The
+  // database only lets them read the sample owner's rows (migration 015).
+  const isDemoVisitor = !user && request.cookies.get(DEMO_COOKIE)?.value === '1'
+  const isDemoPage = isDemoVisitor && !pathname.startsWith('/reset-password')
+
+  if (!user && !isPublic && !isDemoPage) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return NextResponse.redirect(url)
@@ -49,6 +56,11 @@ export async function updateSession(request: NextRequest) {
     const url = request.nextUrl.clone()
     url.pathname = '/dashboard'
     return NextResponse.redirect(url)
+  }
+
+  // A signed-in user is never in the demo.
+  if (user && request.cookies.get(DEMO_COOKIE)) {
+    supabaseResponse.cookies.delete(DEMO_COOKIE)
   }
 
   return supabaseResponse

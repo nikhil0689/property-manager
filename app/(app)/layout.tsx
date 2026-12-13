@@ -1,21 +1,22 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { getViewer } from '@/lib/viewer'
 import { AppShell } from '@/components/app-shell'
 import type { Property } from '@/lib/types'
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+  const viewer = await getViewer(supabase)
+  if (!viewer) redirect('/login')
 
   const { data: propertiesData } = await supabase
     .from('properties')
     .select('*')
-    .eq('owner_uid', user.id)
+    .eq('owner_uid', viewer.ownerId)
     .order('created_at')
 
   const properties = (propertiesData ?? []) as Property[]
 
-  // Demo visitors are anonymous users with their own copy of the sample data (see app/demo/route.ts).
-  return <AppShell properties={properties} isDemo={user.is_anonymous === true}>{children}</AppShell>
+  // Demo visitors look at the shared sample account and can't change it (see lib/demo.ts).
+  return <AppShell properties={properties} isDemo={viewer.isDemo}>{children}</AppShell>
 }

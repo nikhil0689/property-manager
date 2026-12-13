@@ -1,5 +1,6 @@
 import { notFound, redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { getViewer } from '@/lib/viewer'
 import { computeCurrentEquity } from '@/lib/equity'
 import { buildLoanInputs } from '@/lib/amortization'
 import { SellCalculator } from './sell-calculator'
@@ -13,15 +14,15 @@ export default async function SellPage({
   const { property_id } = await params
 
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+  const viewer = await getViewer(supabase)
+  if (!viewer) redirect('/login')
 
   const [propResult, mortgageResult, summaryResult, txnResult, scenariosResult] = await Promise.all([
     supabase
       .from('properties')
       .select('*')
       .eq('id', property_id)
-      .eq('owner_uid', user.id)
+      .eq('owner_uid', viewer.ownerId)
       .single(),
     supabase
       .from('mortgages')

@@ -6,8 +6,8 @@ import { PlayCircle, Loader2 } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-// Posts to /demo, which signs the visitor in to their own copy of the sample
-// portfolio. A plain form, so it works before any JavaScript loads.
+// Posts to /demo, which opens the shared, view-only sample account without
+// signing in (see lib/demo.ts). A plain form, so it works before any JavaScript loads.
 export function TryDemoButton({
   className, variant = 'outline', size = 'lg', label = 'Try the demo',
 }: {

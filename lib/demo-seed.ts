@@ -1,8 +1,8 @@
 import { buildDemoPortfolio } from './demo-data'
 
-// Writes a fresh copy of the demo portfolio for one signed-in user, with that
-// user's own session, so the normal row-level security rules apply: the rows
-// belong to this visitor only, and nobody else can see or change them.
+// Writes the demo portfolio (lib/demo-data.ts) for the shared demo owner.
+// Run by scripts/load-demo.ts with the project's secret key, since nobody can
+// sign in as the demo owner. Visitors only ever read these rows.
 
 interface DBClient {
   from(table: string): any // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -10,7 +10,7 @@ interface DBClient {
 
 const BATCH = 500
 
-export async function seedDemoAccount(supabase: DBClient, ownerUid: string, now: Date = new Date()): Promise<void> {
+export async function seedDemoPortfolio(supabase: DBClient, ownerUid: string, now: Date = new Date()): Promise<void> {
   const portfolio = buildDemoPortfolio(now)
 
   // Insert one at a time so the properties keep their order (created_at) in the picker.
@@ -48,3 +48,4 @@ export async function seedDemoAccount(supabase: DBClient, ownerUid: string, now:
     throw err
   }
 }
+
