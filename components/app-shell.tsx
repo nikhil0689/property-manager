@@ -121,21 +121,12 @@ function SidebarContent({
   )
 }
 
-function usePageTitle(pathname: string): string {
-  if (pathname.startsWith('/dashboard'))    return 'Dashboard'
-  if (pathname.startsWith('/transactions')) return 'Transactions'
-  if (pathname.startsWith('/sell'))         return 'Sell Now'
-  if (pathname.startsWith('/settings'))     return 'Settings'
-  return 'Property Tracker'
-}
-
 // ── Inner shell (uses useSearchParams) ───────────────────────────────────────
 function AppShellInner({ properties, children }: ShellProps) {
   const pathname     = usePathname()
   const searchParams = useSearchParams()
   const router       = useRouter()
   const supabase     = createClient()
-  const pageTitle    = usePageTitle(pathname)
 
   const [drawerOpen, setDrawerOpen] = useState(false)
 
@@ -182,8 +173,8 @@ function AppShellInner({ properties, children }: ShellProps) {
       {/* ── Content column ────────────────────────────────────────────── */}
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden print:overflow-visible">
 
-        {/* Top bar (hidden on lg+) */}
-        <header className="lg:hidden relative flex items-center justify-between px-4 h-14 bg-[var(--bg-surface)] border-b border-[var(--border)] shrink-0 z-30">
+        {/* Top bar (hidden on lg+). Each page shows its own title, so the bar holds the brand and the property picker. */}
+        <header className="lg:hidden relative flex items-center justify-between gap-3 px-4 h-14 bg-[var(--bg-surface)]/95 backdrop-blur border-b border-[var(--border)] shrink-0 z-30">
           {/* Left: hamburger (tablet md+) or icon+name (mobile) */}
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -193,8 +184,8 @@ function AppShellInner({ properties, children }: ShellProps) {
             >
               <IconMenu2 size={22} />
             </button>
-            {/* Mobile icon+name */}
-            <div className="flex md:hidden items-center gap-2">
+            {/* Brand */}
+            <div className="flex items-center gap-2 min-w-0">
               <div className="w-6 h-6 rounded-md bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
                 <IconBuildingEstate size={13} style={{ color: 'var(--accent)' }} />
               </div>
@@ -202,18 +193,13 @@ function AppShellInner({ properties, children }: ShellProps) {
             </div>
           </div>
 
-          {/* Center: page title */}
-          <span className="absolute left-1/2 -translate-x-1/2 text-[16px] font-semibold text-[var(--text-primary)] pointer-events-none whitespace-nowrap">
-            {pageTitle}
-          </span>
-
           {/* Right: compact property selector */}
           {properties.length > 0 && (
             <div className="relative shrink-0">
               <select
                 value={currentProperty?.id ?? ''}
                 onChange={(e) => navigateToProperty(e.target.value)}
-                className="appearance-none bg-[var(--bg-elevated)] border border-[var(--border)] rounded-lg pl-2.5 py-1.5 pr-6 text-[12px] text-[var(--text-primary)] cursor-pointer focus:outline-none focus:border-[var(--accent)] transition-colors max-w-[130px]"
+                className="appearance-none bg-[var(--bg-elevated)] border border-[var(--border)] rounded-lg pl-2.5 py-1.5 pr-6 text-[12px] text-[var(--text-primary)] cursor-pointer focus:outline-none focus:border-[var(--accent)] transition-colors max-w-[170px]"
               >
                 {properties.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>

@@ -24,6 +24,8 @@ interface Props {
   editTransaction?: Transaction
   onClose: () => void
   onSuccess: () => void
+  // Shown as a Delete button while editing (the transactions page asks to confirm first)
+  onDelete?: () => void
 }
 
 function todayStr(): string {
@@ -34,7 +36,7 @@ function monthFirstStr(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, '0')}-01`
 }
 
-export function QuickAddDialog({ open, propertyId, initialConfig, editTransaction, onClose, onSuccess }: Props) {
+export function QuickAddDialog({ open, propertyId, initialConfig, editTransaction, onClose, onSuccess, onDelete }: Props) {
   const supabase = createClient()
   const isEditing = !!editTransaction
 
@@ -313,6 +315,9 @@ export function QuickAddDialog({ open, propertyId, initialConfig, editTransactio
         </div>
 
         <DialogFooter>
+          {isEditing && onDelete && (
+            <Button variant="destructive" onClick={onDelete} className="sm:mr-auto">Delete</Button>
+          )}
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={handleSave} disabled={saving}>
             {saving ? 'Saving…' : isEditing ? 'Save changes' : 'Save'}
