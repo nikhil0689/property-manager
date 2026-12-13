@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation'
-import { Building2 } from 'lucide-react'
+import { AuthShell } from '@/components/auth-shell'
 import { createClient } from '@/lib/supabase/server'
 import { ResetPasswordForm } from './reset-password-form'
 
@@ -13,14 +13,8 @@ export default async function ResetPasswordPage() {
   if (!user) redirect('/login?error=link')
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--bg-base)] px-4">
-      <div className="w-full max-w-sm space-y-8">
-        <div className="flex items-center justify-center gap-2">
-          <Building2 className="h-8 w-8 text-[var(--accent)]" />
-          <span className="text-2xl font-bold text-[var(--text-primary)]">Property Tracker</span>
-        </div>
-        <ResetPasswordForm email={user.email ?? ''} />
-      </div>
-    </div>
+    <AuthShell>
+      <ResetPasswordForm email={user.email ?? ''} />
+    </AuthShell>
   )
 }
