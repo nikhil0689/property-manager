@@ -11,7 +11,11 @@ import {
 import { createClient } from '@/lib/supabase/client'
 import { formatUSD, formatPercent, formatDateShort } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { getYearScheduleTotals, generateAmortizationSchedule, getYearEndBalance, buildLoanInputs, type LoanInputs } from '@/lib/amortization'
+import {
+  getYearScheduleTotals, generateAmortizationSchedule, getYearEndBalance, buildLoanInputs, yearInterest, loanCash,
+  type LoanInputs, type LoanCash,
+} from '@/lib/amortization'
+import type { LoanHistory } from '@/lib/loans'
 import {
   depreciableAssets, depreciationForYear, accumulatedDepreciation, totalDepreciableBasis, buildingPct,
   RESIDENTIAL_LIFE_YEARS, type DepreciableAsset,
@@ -21,7 +25,7 @@ import { saleTax, type SaleTax } from '@/lib/sale-tax'
 import { isFormerHome, rentalStartDate, rentalStartYear, homeSaleExclusion } from '@/lib/former-home'
 import { STATE_TAX, stateInfo, defaultStateRate, guessStateFromAddress, stateRateHint } from '@/lib/state-tax'
 import { keepPeriod, compareKeepVsSell, keepDefaults, type KeepAssumptions } from '@/lib/keep-vs-sell'
-import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction, AmortizationEntry } from '@/lib/types'
+import type { Property, YearlyMortgageSummary, SaleScenario, Transaction, AmortizationEntry } from '@/lib/types'
 import { useViewOnly } from '@/components/view-only'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -74,7 +78,9 @@ interface CalcResults {
   grossProceeds: number
   totalInvested: number
   upfrontInvested: number     // down payment + closing costs + capital improvements
-  principalPaid: number       // original loan − current balance (scheduled + extra principal)
+  principalPaid: number       // principal the owner paid (scheduled + extra)
+  refinanceAdded: number      // added to the loan by refinancing (negative: paid down at closing)
+  refinanceCosts: number      // closing costs of refinances
   netProfit: number
   totalReturn: number
   yearsOwned: number
@@ -134,7 +140,7 @@ interface TaxResults {
 
 interface SellCalculatorProps {
   property: Property
-  mortgage: Mortgage | null
+  mortgage: LoanHistory | null
   currentLoanBalance: number
   capitalImprovementTxns: Transaction[]
   allTransactions: Transaction[]
@@ -222,7 +228,7 @@ function compute(
   loanBalance: number,
   property: Property,
   capitalImprovements: number,
-  principalPaid: number,
+  loan: LoanCash,
   assets: DepreciableAsset[],
   rentToDate = 0,
 ): CalcResults {
@@ -247,7 +253,7 @@ function compute(
   // paid down (scheduled and extra). Principal is your cash too — the lower
   // payoff at sale only gives it back, so it is not a gain.
   const upfrontInvested = Number(downPayment) + Number(closingCosts ?? 0) + capitalImprovements
-  const totalInvested   = upfrontInvested + Math.max(0, principalPaid)
+  const totalInvested   = upfrontInvested + loan.net
   const netProfit       = grossProceeds - totalInvested
 
   const yearsOwned = yearsOwnedSince(purchaseDate)
@@ -276,7 +282,8 @@ function compute(
   return {
     listingFee, buyerFee, transferTax, totalSellingCosts,
     totalConcessions, totalPrep, allCosts, netSaleProceeds, grossProceeds,
-    totalInvested, upfrontInvested, principalPaid: Math.max(0, principalPaid),
+    totalInvested, upfrontInvested,
+    principalPaid: loan.paydown, refinanceAdded: loan.added, refinanceCosts: loan.costs,
     netProfit, totalReturn, yearsOwned, annualizedReturn,
     breakEvenLoan, breakEvenInvestment, breakEven50k,
     salePrice: sp, baseCostBasis, annualDepr, depreciableBasis, totalDepreciation,
@@ -385,7 +392,7 @@ function computeProjectionYear(
   salePrice: number,
   form: FormState,
   taxState: TaxState,
-  mortgage: Mortgage | null,
+  mortgage: LoanHistory | null,
   currentYear: number,
   ctx: SaleContext,
 ): ProjectionYear {
@@ -394,8 +401,8 @@ function computeProjectionYear(
   // Sale at the end of `year`: balance after December's payment, depreciation
   // through December, and every dollar of principal paid by then counted as invested.
   const loanBalance = mortgage ? getYearEndBalance(mortgage, year, ctx.loanInputs) : 0
-  const principalPaid = mortgage ? Math.max(0, Number(mortgage.original_balance) - loanBalance) : 0
-  const totalInvested = ctx.upfrontInvested + principalPaid
+  const loanNet = mortgage ? loanCash(mortgage, ctx.loanInputs, loanBalance, new Date(year, 11, 15)).net : 0
+  const totalInvested = ctx.upfrontInvested + loanNet
 
   // Sold in December: the sale month counts half (mid-month convention on disposal).
   const accumulatedDepr = accumulatedDepreciation(ctx.assets, year, 11.5)
@@ -976,6 +983,10 @@ function generateReportText(
     r('− Cash invested:', neg(results.totalInvested)),
     '  (Down payment + closing costs + capital improvements',
     `   + ${formatUSD(results.principalPaid)} principal paid down from your pocket.)`,
+    ...(results.refinanceAdded || results.refinanceCosts ? [
+      `  Refinance: ${formatUSD(results.refinanceAdded)} added to the loan comes off that total,`,
+      `  and ${formatUSD(results.refinanceCosts)} of closing costs is added to it.`,
+    ] : []),
     D,
     r('INCREMENTAL CASH GAIN:', formatUSD(incrementalCashGain)),
     '',
@@ -1014,7 +1025,7 @@ function generateReportText(
       '  Enter transactions for a complete picture.',
     )
   }
-  const principalPaidDown = Math.max(0, originalLoanBalance - currentLoanBalance)
+  const principalPaidDown = results.principalPaid
   const totalEconomicGain = incrementalCashGain + operatingData.operatingCF
   const totalReturn = results.totalInvested > 0 ? (totalEconomicGain / results.totalInvested) * 100 : 0
   const annualizedTotal = results.totalInvested > 0 && results.yearsOwned > 0
@@ -1027,6 +1038,7 @@ function generateReportText(
     '  EQUITY BUILT VIA MORTGAGE',
     '',
     r('Original loan:', formatUSD(originalLoanBalance)),
+    ...(results.refinanceAdded ? [r('Added at refinance:', formatUSD(results.refinanceAdded))] : []),
     r('Current payoff:', neg(currentLoanBalance)),
     D,
     r('Principal paid down:', formatUSD(principalPaidDown)),
@@ -1290,6 +1302,15 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
           {results.principalPaid > 0 && (
             <DocRow label="− Principal paid down (scheduled + extra)" value={`−${formatUSD(results.principalPaid)}`} />
           )}
+          {Math.abs(results.refinanceAdded) >= 1 && (
+            <DocRow
+              label={results.refinanceAdded > 0 ? '+ Added to the loan at refinance' : '− Paid down at refinance'}
+              value={`${results.refinanceAdded > 0 ? '+' : '−'}${formatUSD(Math.abs(results.refinanceAdded))}`}
+            />
+          )}
+          {results.refinanceCosts > 0 && (
+            <DocRow label="− Refinance closing costs" value={`−${formatUSD(results.refinanceCosts)}`} />
+          )}
         </div>
         <DocNote>Principal is cash you paid in. The lower loan payoff at sale gives it back, so it isn&apos;t a gain.</DocNote>
         <div className={cn('rounded-lg px-5 py-4 mt-3', incrementalCashGain >= 0 ? 'bg-[var(--positive-soft)]' : 'bg-[var(--negative-soft)]')}>
@@ -1389,11 +1410,17 @@ function SaleReport({ results, taxResults, taxState, form, property, capitalImpr
         <DocSectionTitle>Section 4 — Equity Context</DocSectionTitle>
         <p className="text-[10px] font-semibold tracking-[0.07em] uppercase text-[var(--text-muted)] mb-3">Equity Built via Mortgage</p>
         <DocRow label="Original loan" value={formatUSD(originalLoanBalance)} />
+        {Math.abs(results.refinanceAdded) >= 1 && (
+          <DocRow
+            label={results.refinanceAdded > 0 ? 'Added at refinance' : 'Paid down at refinance'}
+            value={`${results.refinanceAdded > 0 ? '+' : '−'}${formatUSD(Math.abs(results.refinanceAdded))}`}
+          />
+        )}
         <DocRow label="Current payoff" value={`−${formatUSD(currentLoanBalance)}`} negative />
         <DocSubtotal
           label="Principal paid down"
-          value={formatUSD(Math.max(0, originalLoanBalance - currentLoanBalance))}
-          positive={originalLoanBalance > currentLoanBalance}
+          value={formatUSD(results.principalPaid)}
+          positive={results.principalPaid > 0}
         />
         <div className="rounded-lg bg-[var(--bg-elevated)] px-4 py-3 mt-3">
           <p className="text-[12px] text-[var(--text-secondary)] leading-snug">
@@ -2127,7 +2154,7 @@ function FutureSaleProjections({
   taxResults: TaxResults
   property: Property
   capitalImprovements: number
-  mortgage: Mortgage | null
+  mortgage: LoanHistory | null
   currentLoanBalance: number
   projPrices: Record<number, number>
   onProjPricesChange: (prices: Record<number, number>) => void
@@ -2768,7 +2795,7 @@ function computeScenarioRows(
   thisYear: number,
   form: FormState,
   taxState: TaxState,
-  mortgage: Mortgage | null,
+  mortgage: LoanHistory | null,
   ctx: SaleContext,
 ): ScenarioRow[] {
   const projYears = Array.from({ length: 11 }, (_, i) => thisYear + i)
@@ -2820,7 +2847,7 @@ function MarketScenarioProjections({
 }: {
   form: FormState
   taxState: TaxState
-  mortgage: Mortgage | null
+  mortgage: LoanHistory | null
   currentLoanBalance: number
   ctx: SaleContext
   defaultValue: number
@@ -3218,7 +3245,12 @@ export function SellCalculator({
     () => depreciableAssets(property, capitalImprovementTxns),
     [property, capitalImprovementTxns],
   )
-  const principalPaid = mortgage ? Math.max(0, Number(mortgage.original_balance) - currentLoanBalance) : 0
+  const loan = useMemo(
+    (): LoanCash => mortgage
+      ? loanCash(mortgage, loanInputs, currentLoanBalance)
+      : { paydown: 0, added: 0, costs: 0, net: 0 },
+    [mortgage, loanInputs, currentLoanBalance],
+  )
 
   const operatingData = useMemo((): OperatingData => {
     let totalRentalIncome = 0, regularOperatingExpenses = 0, capitalImprovementExpenses = 0, totalMortgagePi = 0
@@ -3261,7 +3293,6 @@ export function SellCalculator({
     const estimatedInterestYears: number[] = []
 
     if (mortgage) {
-      const summaryMap = new Map(yearlySummaries.map((s) => [s.year, s]))
       const startYear = new Date(mortgage.start_date.split('T')[0] + 'T12:00:00').getFullYear()
       const originationYear = mortgage.origination_date
         ? new Date(mortgage.origination_date.split('T')[0] + 'T12:00:00').getFullYear()
@@ -3269,7 +3300,6 @@ export function SellCalculator({
       const firstYear = Math.max(Math.min(startYear, originationYear), former ? rsYear : -Infinity)
 
       for (let y = firstYear; y <= currentYear; y++) {
-        const summary = summaryMap.get(y)
         if (former && y === rsYear && rsMonth > 1) {
           // The year it became a rental: only the interest from the rental month on.
           const upTo = y === currentYear ? new Date().getMonth() + 1 : undefined
@@ -3277,15 +3307,13 @@ export function SellCalculator({
           const lived = getYearScheduleTotals(mortgage, y, rsMonth - 1, loanInputs).interest
           totalInterestPaid += Math.max(0, all - lived)
           if (all - lived > 0) estimatedInterestYears.push(y)
-        } else if (summary) {
-          totalInterestPaid += summary.interest_paid
-          verifiedInterestYears.push(y)
         } else {
           // Current year: only the payments made so far
           const upTo = y === currentYear ? new Date().getMonth() + 1 : undefined
-          const { interest } = getYearScheduleTotals(mortgage, y, upTo, loanInputs)
+          const { interest, source } = yearInterest(mortgage, yearlySummaries, y, upTo, loanInputs)
           totalInterestPaid += interest
-          if (interest > 0) estimatedInterestYears.push(y)
+          if (source === '1098') verifiedInterestYears.push(y)
+          else if (interest > 0) estimatedInterestYears.push(y)
         }
       }
     }
@@ -3320,8 +3348,8 @@ export function SellCalculator({
   }, [property])
 
   const results = useMemo(() =>
-    compute(form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF),
-    [form, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF],
+    compute(form, currentLoanBalance, property, capitalImprovements, loan, deprAssets, operatingData.operatingCF),
+    [form, currentLoanBalance, property, capitalImprovements, loan, deprAssets, operatingData.operatingCF],
   )
 
   const saleCtx = useMemo((): SaleContext => ({
@@ -3347,11 +3375,11 @@ export function SellCalculator({
         scenario: s,
         results: compute(
           scenarioToForm(s),
-          currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF,
+          currentLoanBalance, property, capitalImprovements, loan, deprAssets, operatingData.operatingCF,
         ),
       }
     }).filter(Boolean) as { scenario: SaleScenario; results: CalcResults }[]
-  }, [compareIds, scenarios, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF])
+  }, [compareIds, scenarios, currentLoanBalance, property, capitalImprovements, loan, deprAssets, operatingData.operatingCF])
 
   const set = useCallback(<K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -3403,12 +3431,12 @@ export function SellCalculator({
       { label: 'High', price: highPrice },
     ].map(({ label, price }) => {
       const f = { ...form, sale_price: price, buyer_credit: buyerCreditIsAuto ? price * 0.01 : form.buyer_credit }
-      const r = compute(f, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF)
+      const r = compute(f, currentLoanBalance, property, capitalImprovements, loan, deprAssets, operatingData.operatingCF)
       const t = computeTax(r, taxState, effectiveDepr)
       const cash = taxState.includeTax ? t.netCashAfterTax : r.grossProceeds
       return { label, price, cash, tax: taxState.includeTax ? t.totalTax : 0, profit: cash - r.totalInvested + operatingData.operatingCF }
     })
-  }, [hasPrice, lowPrice, highPrice, form, buyerCreditIsAuto, currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, taxState, effectiveDepr, operatingData.operatingCF])
+  }, [hasPrice, lowPrice, highPrice, form, buyerCreditIsAuto, currentLoanBalance, property, capitalImprovements, loan, deprAssets, taxState, effectiveDepr, operatingData.operatingCF])
 
   async function handleSave() {
 
@@ -3526,7 +3554,7 @@ export function SellCalculator({
             <div className="overflow-x-auto pb-1">
               <div className="flex gap-2 min-w-max">
                 {scenarios.map((s) => {
-                  const sr = compute(scenarioToForm(s), currentLoanBalance, property, capitalImprovements, principalPaid, deprAssets, operatingData.operatingCF)
+                  const sr = compute(scenarioToForm(s), currentLoanBalance, property, capitalImprovements, loan, deprAssets, operatingData.operatingCF)
                   const isActive = activeScenarioId === s.id
                   return (
                     <div

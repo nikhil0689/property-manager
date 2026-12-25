@@ -1,5 +1,8 @@
-import type { Property, Mortgage, Transaction, YearlyMortgageSummary } from './types'
-import { buildLoanInputs, getBalanceAsOf, getYearScheduleTotals, balanceSource } from './amortization'
+import type { Property, Transaction, YearlyMortgageSummary } from './types'
+import type { LoanHistory } from './loans'
+import {
+  buildLoanInputs, getBalanceAsOf, getYearScheduleTotals, balanceSource, yearInterest, refinances, loanCash,
+} from './amortization'
 import { summarizeTransactions } from './cashflow'
 import { depreciableAssets, depreciationForYear } from './depreciation'
 import { isFormerHome, rentalStartDate } from './former-home'
@@ -19,9 +22,10 @@ export interface ReportYear {
   operatingExpenses: number
   noi: number
   interest: number
-  interestSource: '1098' | 'schedule'
+  interestSource: '1098' | 'mixed' | 'schedule'
   principal: number             // drop in loan balance this year (regular + extra)
   capitalImprovements: number
+  refinanceCash: number         // cash out of a refinance, less its closing costs (negative: paid at closing)
   initialCash: number           // down payment + closing costs (former home: + principal and improvements before renting), first year only
   cashFlow: number              // income − every dollar spent, including principal
   cashFlowAfterInterest: number // income − operating costs − interest (principal treated as savings)
@@ -55,8 +59,9 @@ export interface PropertyReport {
     principal: number
     capitalImprovements: number
     initialCash: number
+    refinanceCash: number
     cashIn: number              // every dollar put in: initial + operating + capex + interest + principal
-    netCash: number             // income − cashIn
+    netCash: number             // income − cashIn, plus refinance cash
     depreciation: number
   }
   snapshot: {
@@ -97,7 +102,7 @@ function parseDate(d: string): Date {
 
 export function buildPropertyReport(
   property: Property,
-  mortgage: Mortgage | null,
+  mortgage: LoanHistory | null,
   transactions: Transaction[],
   summaries: YearlyMortgageSummary[],
   asOf: Date = new Date(),
@@ -111,7 +116,6 @@ export function buildPropertyReport(
   const currentMonth = asOf.getMonth() + 1
 
   const inputs = buildLoanInputs(mortgage, transactions, summaries)
-  const summaryByYear = new Map(summaries.map((s) => [s.year, s]))
   const assets = depreciableAssets(property, transactions.filter((t) => t.category === 'capital_improvement'))
 
   // A former home: only what happened from the rental date counts as the rental.
@@ -119,12 +123,19 @@ export function buildPropertyReport(
     former && (t.year < startYear || (t.year === startYear && t.month != null && t.month < startMonth))
   const rentalTxns = transactions.filter((t) => !beforeRental(t))
 
+  // Refinances up to today, and the cash each one moved.
+  const asOfMonth = currentYear * 12 + currentMonth - 1
+  const refis = mortgage ? refinances(mortgage, inputs).filter((r) => r.month <= asOfMonth) : []
+  const startIdx = startYear * 12 + startMonth - 1
+  const refiCash = (r: (typeof refis)[number]) => r.added - r.costs
+
   let initialCash = Number(property.down_payment) + Number(property.closing_costs ?? 0)
   if (former) {
     // What they put in while living there: principal paid down and improvements.
     if (mortgage) {
-      const balanceAtStart = getBalanceAsOf(mortgage, inputs, new Date(startYear, startMonth - 2, 15))
-      initialCash += Math.max(0, Number(mortgage.original_balance) - balanceAtStart)
+      const beforeStart = new Date(startYear, startMonth - 2, 15)
+      const balanceAtStart = getBalanceAsOf(mortgage, inputs, beforeStart)
+      initialCash += loanCash(mortgage, inputs, balanceAtStart, beforeStart).net
     }
     initialCash += transactions
       .filter((t) => beforeRental(t) && t.category === 'capital_improvement')
@@ -142,27 +153,28 @@ export function buildPropertyReport(
     let interestSource: ReportYear['interestSource'] = 'schedule'
     if (mortgage) {
       const totals = getYearScheduleTotals(mortgage, y, partial ? currentMonth : undefined, inputs)
-      principal = totals.beginningBalance - totals.endingBalance
+      principal = totals.totalPrincipal
       endingBalance = totals.endingBalance
-      const s = summaryByYear.get(y)
       if (former && y === startYear && startMonth > 1) {
         // The year it became a rental: only the months from the rental date.
         // A 1098 covers the whole year, so the schedule splits it.
         const lived = getYearScheduleTotals(mortgage, y, startMonth - 1, inputs)
         interest = totals.interest - lived.interest
-        principal = lived.endingBalance - totals.endingBalance
-      } else if (s?.interest_paid) {
-        interest = Number(s.interest_paid)
-        interestSource = '1098'
+        principal = totals.totalPrincipal - lived.totalPrincipal
       } else {
-        interest = totals.interest
+        const result = yearInterest(mortgage, summaries, y, partial ? currentMonth : undefined, inputs)
+        interest = result.interest
+        interestSource = result.source
       }
     }
 
+    const refinanceCash = refis
+      .filter((r) => r.month >= startIdx && Math.floor(r.month / 12) === y)
+      .reduce((s, r) => s + refiCash(r), 0)
     const yearInitial = y === startYear ? initialCash : 0
-    investedSoFar += yearInitial + cf.capitalImprovements
+    investedSoFar += yearInitial + cf.capitalImprovements - refinanceCash
     const cashFlowAfterInterest = cf.income - cf.operatingExpenses - interest
-    const cashFlow = cashFlowAfterInterest - principal - cf.capitalImprovements - yearInitial
+    const cashFlow = cashFlowAfterInterest - principal - cf.capitalImprovements - yearInitial + refinanceCash
 
     years.push({
       year: y,
@@ -176,6 +188,7 @@ export function buildPropertyReport(
       interestSource,
       principal,
       capitalImprovements: cf.capitalImprovements,
+      refinanceCash,
       initialCash: yearInitial,
       cashFlow,
       cashFlowAfterInterest,
@@ -190,7 +203,7 @@ export function buildPropertyReport(
   const cashIn = initialCash + sum('operatingExpenses') + sum('capitalImprovements') + sum('interest') + sum('principal')
 
   const loanBalance = mortgage ? getBalanceAsOf(mortgage, inputs, asOf) : 0
-  const netCash = income - cashIn
+  const netCash = income - cashIn + sum('refinanceCash')
   const yearsOwned = Math.max(0, (asOf.getTime() - purchase.getTime()) / (365.25 * 24 * 3600 * 1000))
 
   return {
@@ -204,6 +217,7 @@ export function buildPropertyReport(
       principal: sum('principal'),
       capitalImprovements: sum('capitalImprovements'),
       initialCash,
+      refinanceCash: sum('refinanceCash'),
       cashIn,
       netCash,
       depreciation: sum('depreciation'),
@@ -211,7 +225,7 @@ export function buildPropertyReport(
     snapshot: {
       loanBalance,
       balanceSource: balanceSource(inputs, asOf).source,
-      principalPaid: mortgage ? Number(mortgage.original_balance) - loanBalance : 0,
+      principalPaid: mortgage ? loanCash(mortgage, inputs, loanBalance, asOf).paydown : 0,
       yearsOwned,
     },
     equity: reportEquity(property, loanBalance),
@@ -226,16 +240,21 @@ export function reportToCsv(report: PropertyReport): string {
     'Net cash flow', 'Loan balance (end)', 'Depreciation', 'Cash-on-cash %', 'Escrow refund (info)',
   ]
   const n = (v: number | null) => (v === null ? '' : v.toFixed(2))
+  // Only loans that were refinanced get the extra column.
+  const refinanced = report.years.some((r) => r.refinanceCash !== 0)
+  if (refinanced) head.push('Refinance cash (to you +, paid -)')
   const rows = report.years.map((r) => [
     r.partial ? `${r.year} (to date)` : String(r.year),
     n(r.rentalIncome), n(r.otherIncome), n(r.operatingExpenses), n(r.noi), n(r.interest), r.interestSource,
     n(r.principal), n(r.capitalImprovements), n(r.initialCash), n(r.cashFlowAfterInterest),
     n(r.cashFlow), n(r.endingBalance), n(r.depreciation), n(r.cashOnCash), n(r.escrowRefund),
+    ...(refinanced ? [n(r.refinanceCash)] : []),
   ])
   const t = report.totals
   rows.push([
     'Total', n(t.income), '', n(t.operatingExpenses), '', n(t.interest), '', n(t.principal),
     n(t.capitalImprovements), n(t.initialCash), '', n(t.netCash), '', n(t.depreciation), '', '',
+    ...(refinanced ? [n(t.refinanceCash)] : []),
   ])
   const e = report.equity
   const est = e.estimate

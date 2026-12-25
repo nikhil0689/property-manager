@@ -7,15 +7,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Pencil, AlertTriangle } from 'lucide-react'
-import { formatUSD, formatPercent } from '@/lib/format'
+import { formatUSD } from '@/lib/format'
 import { generateMortgageTransactions } from '@/lib/mortgage-auto-gen'
-import { LOAN_TERM_OPTIONS, validateFormerHome, type FieldErrors } from '@/lib/onboarding'
+import { validateFormerHome, type FieldErrors } from '@/lib/onboarding'
 import { isFormerHome, rentalStartDate } from '@/lib/former-home'
 import { FormerHomeFields } from '@/components/former-home-fields'
-import { computeMonthlyPI } from '@/lib/amortization'
+import { loanHistory, loansOf, currentLoan, type LoanHistory } from '@/lib/loans'
+import { LoanDetails } from './loan-details'
 import type { Property, Mortgage } from '@/lib/types'
 import { useViewOnly } from '@/components/view-only'
 import { AccountCard } from './account-card'
@@ -23,7 +23,7 @@ import { AccountCard } from './account-card'
 interface Props {
   properties: Property[]
   property: Property
-  mortgage: Mortgage | null
+  mortgage: LoanHistory | null
   email: string | null
 }
 
@@ -49,20 +49,13 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
   const [propSaving, setPropSaving] = useState(false)
   const [propErrors, setPropErrors] = useState<FieldErrors>({})
 
-  const [editingMort, setEditingMort] = useState(false)
-  const [mortForm, setMortForm] = useState({
-    original_balance: String(mortgage?.original_balance ?? ''),
-    interest_rate:    String(mortgage ? mortgage.interest_rate * 100 : ''),
-    term_months:      String(mortgage?.term_months ?? '360'),
-    origination_date: mortgage?.origination_date ?? '',
-    start_date:       mortgage?.start_date ?? '',
-  })
-  const [mortSaving, setMortSaving] = useState(false)
+  // A statement shows the loan you're paying now.
+  const activeLoan = mortgage ? currentLoan(mortgage) : null
 
-  const [balanceForm, setBalanceForm] = useState({
-    actual_balance:      mortgage?.actual_balance != null ? String(mortgage.actual_balance) : '',
-    actual_balance_date: (mortgage?.actual_balance_date ?? '').slice(0, 7),
-  })
+  const [balanceForm, setBalanceForm] = useState(() => ({
+    actual_balance:      activeLoan?.actual_balance != null ? String(activeLoan.actual_balance) : '',
+    actual_balance_date: (activeLoan?.actual_balance_date ?? '').slice(0, 7),
+  }))
   const [balanceSaving, setBalanceSaving] = useState(false)
   const [balanceError, setBalanceError] = useState<string | null>(null)
 
@@ -115,40 +108,19 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
     setPropSaving(false)
   }
 
-  async function saveMortgageTerms() {
-
-    if (blockIfDemo()) return
-    if (!mortgage) return
-    setMortSaving(true)
-    const balance = parseFloat(mortForm.original_balance) || 0
-    const rate    = (parseFloat(mortForm.interest_rate) || 0) / 100
-    const term    = parseInt(mortForm.term_months) || 360
-
-    const { data } = await supabase
-      .from('mortgages')
-      .update({
-        original_balance: balance,
-        interest_rate:    rate,
-        term_months:      term,
-        origination_date: mortForm.origination_date || null,
-        start_date:       mortForm.start_date,
-      })
-      .eq('id', mortgage.id)
-      .select()
-      .single()
-    if (data) {
-      setMortgage(data as Mortgage)
-      setEditingMort(false)
-      await generateMortgageTransactions(supabase, mortgage.property_id, data as Mortgage, isFormerHome(property) ? rentalStartDate(property) : null)
-      router.refresh()
-    }
-    setMortSaving(false)
+  function changeLoans(next: LoanHistory) {
+    setMortgage(next)
+    const loan = currentLoan(next)
+    setBalanceForm({
+      actual_balance:      loan.actual_balance != null ? String(loan.actual_balance) : '',
+      actual_balance_date: (loan.actual_balance_date ?? '').slice(0, 7),
+    })
   }
 
   async function saveActualBalance(clear = false) {
 
     if (blockIfDemo()) return
-    if (!mortgage) return
+    if (!mortgage || !activeLoan) return
     setBalanceError(null)
     const amount = parseFloat(balanceForm.actual_balance.replace(/[^0-9.]/g, ''))
     if (!clear && (!(amount >= 0) || !balanceForm.actual_balance_date)) {
@@ -162,13 +134,13 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
         actual_balance:      clear ? null : amount,
         actual_balance_date: clear ? null : `${balanceForm.actual_balance_date}-01`,
       })
-      .eq('id', mortgage.id)
+      .eq('id', activeLoan.id)
       .select()
       .single()
     if (error || !data) {
       setBalanceError('Could not save. Try again.')
     } else {
-      setMortgage(data as Mortgage)
+      setMortgage(loanHistory(loansOf(mortgage).map((l) => (l.id === activeLoan.id ? (data as Mortgage) : l))))
       if (clear) setBalanceForm({ actual_balance: '', actual_balance_date: '' })
       router.refresh()
     }
@@ -188,18 +160,6 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
     }
     router.refresh()
   }
-
-  const computedPI = mortForm.original_balance && mortForm.interest_rate && mortForm.term_months
-    ? computeMonthlyPI(
-        parseFloat(mortForm.original_balance) || 0,
-        (parseFloat(mortForm.interest_rate) || 0) / 100,
-        parseInt(mortForm.term_months) || 360,
-      )
-    : null
-
-  const displayPI = mortgage
-    ? computeMonthlyPI(mortgage.original_balance, mortgage.interest_rate, mortgage.term_months)
-    : null
 
   return (
     <div className="px-4 pt-4 pb-6 md:px-6 md:pt-6 lg:px-10 lg:pt-8 space-y-6 md:space-y-8 max-w-3xl">
@@ -259,59 +219,11 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
 
       {/* Loan Details */}
       {mortgage && (
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle className="text-sm md:text-base text-[var(--text-primary)]">Loan Details</CardTitle>
-            <Button variant="outline" size="sm" onClick={() => setEditingMort(!editingMort)}>
-              <Pencil className="h-3.5 w-3.5 mr-1" /> {editingMort ? 'Cancel' : 'Edit'}
-            </Button>
-          </CardHeader>
-          <CardContent>
-            {editingMort ? (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label="Original Balance"><Input type="number" value={mortForm.original_balance} onChange={(e) => setMortForm((f) => ({ ...f, original_balance: e.target.value }))} /></Field>
-                  <Field label="Interest Rate (%)"><Input type="number" step="0.001" value={mortForm.interest_rate} onChange={(e) => setMortForm((f) => ({ ...f, interest_rate: e.target.value }))} /></Field>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label="Loan Term">
-                    <Select value={mortForm.term_months} onValueChange={(v) => setMortForm((f) => ({ ...f, term_months: v ?? '360' }))}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {LOAN_TERM_OPTIONS.map((o) => (
-                          <SelectItem key={o.months} value={String(o.months)}>{o.label}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <Field label="Origination Date"><Input type="date" value={mortForm.origination_date} onChange={(e) => setMortForm((f) => ({ ...f, origination_date: e.target.value }))} /></Field>
-                </div>
-                <Field label="First Payment Date"><Input type="date" value={mortForm.start_date} onChange={(e) => setMortForm((f) => ({ ...f, start_date: e.target.value }))} /></Field>
-                {computedPI !== null && isFinite(computedPI) && (
-                  <div className="rounded-lg border border-[var(--border)] p-3 bg-[var(--bg-elevated)]">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-[var(--text-secondary)]">Computed P&I</span>
-                      <span className="font-semibold text-[var(--accent)]">{formatUSD(computedPI)}/mo</span>
-                    </div>
-                  </div>
-                )}
-                <p className="text-xs text-[var(--text-muted)]">Saving will recompute the amortization schedule.</p>
-                <Button onClick={saveMortgageTerms} disabled={mortSaving}>{mortSaving ? 'Saving…' : 'Save Changes'}</Button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <InfoItem label="Original Balance" value={formatUSD(mortgage.original_balance)} />
-                <InfoItem label="Interest Rate" value={formatPercent(mortgage.interest_rate * 100)} />
-                <InfoItem label="Term" value={`${mortgage.term_months / 12} years`} />
-                <InfoItem label="Origination Date" value={mortgage.origination_date ?? '—'} />
-                <InfoItem label="First Payment Date" value={mortgage.start_date} />
-                {displayPI !== null && isFinite(displayPI) && (
-                  <InfoItem label="Monthly P&I" value={`${formatUSD(displayPI)}/mo`} />
-                )}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <LoanDetails
+          history={mortgage}
+          rentalFrom={isFormerHome(property) ? rentalStartDate(property) : null}
+          onChange={changeLoans}
+        />
       )}
 
       {/* Current loan balance */}
@@ -345,7 +257,7 @@ export function SettingsClient({ properties, property: initialProperty, mortgage
             {balanceError && <p className="text-xs text-[var(--negative)]">{balanceError}</p>}
             <div className="flex gap-2">
               <Button onClick={() => saveActualBalance(false)} disabled={balanceSaving}>{balanceSaving ? 'Saving…' : 'Save balance'}</Button>
-              {mortgage.actual_balance != null && (
+              {activeLoan?.actual_balance != null && (
                 <Button variant="outline" onClick={() => saveActualBalance(true)} disabled={balanceSaving}>Clear</Button>
               )}
             </div>

@@ -1,53 +1,55 @@
 import type { Mortgage } from './types'
 import { computeMonthlyPI } from './amortization'
+import { loanSpans, ym, type LoanHistory } from './loans'
 
 
 interface DBClient {
   from(table: string): any // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
+type Terms = Pick<Mortgage, 'original_balance' | 'interest_rate' | 'term_months' | 'start_date'> &
+  Partial<Pick<Mortgage, 'origination_date'>>
+
 /**
  * One auto-generated mortgage_pi entry per month from the first payment through
- * the month of `now`. For a former home, `from` (the rental date) skips the
- * payments made while the owner lived there, since those weren't rental costs.
+ * the month of `now`. After a refinance the new loan's payment takes over. For a
+ * former home, `from` (the rental date) skips the payments made while the owner
+ * lived there, since those weren't rental costs.
  */
 export function buildMortgageEntries(
-  mortgage: Pick<Mortgage, 'original_balance' | 'interest_rate' | 'term_months' | 'start_date'>,
+  history: Terms & { later?: Mortgage[] },
   propertyId: string,
   now: Date = new Date(),
   from?: string | null,
 ) {
-  const monthlyPI = computeMonthlyPI(mortgage.original_balance, mortgage.interest_rate, mortgage.term_months)
-  const startDate = new Date(mortgage.start_date + 'T12:00:00')
-  const cutoffYear = now.getFullYear()
-  const cutoffMonth = now.getMonth() + 1
+  const fromDate = from ? new Date(from.split('T')[0] + 'T12:00:00') : null
+  const fromKey = fromDate ? ym(fromDate.getFullYear(), fromDate.getMonth() + 1) : 0
+  const cutoff = ym(now.getFullYear(), now.getMonth() + 1)
 
   const entries: {
     property_id: string; type: 'expense'; category: 'mortgage_pi'; amount: number; entry_style: 'dated'
     date: string; year: number; month: number; auto_generated: true
   }[] = []
-  let year = startDate.getFullYear()
-  let month = startDate.getMonth() + 1
 
-  const fromDate = from ? new Date(from.split('T')[0] + 'T12:00:00') : null
-  const fromKey = fromDate ? fromDate.getFullYear() * 12 + fromDate.getMonth() + 1 : 0
-
-  for (let i = 0; i < mortgage.term_months; i++) {
-    if (year > cutoffYear || (year === cutoffYear && month > cutoffMonth)) break
-    if (year * 12 + month < fromKey) { month++; if (month > 12) { month = 1; year++ } continue }
-    entries.push({
-      property_id:    propertyId,
-      type:           'expense',
-      category:       'mortgage_pi',
-      amount:         monthlyPI,
-      entry_style:    'dated',
-      date:           `${year}-${String(month).padStart(2, '0')}-01`,
-      year,
-      month,
-      auto_generated: true,
-    })
-    month++
-    if (month > 12) { month = 1; year++ }
+  for (const span of loanSpans(history as LoanHistory)) {
+    const { original_balance, interest_rate, term_months } = span.loan
+    const monthlyPI = computeMonthlyPI(original_balance, interest_rate, term_months)
+    const last = Math.min(span.endMonth, span.closeMonth, cutoff)
+    for (let idx = Math.max(span.startMonth, fromKey); idx <= last; idx++) {
+      const year = Math.floor(idx / 12)
+      const month = (idx % 12) + 1
+      entries.push({
+        property_id:    propertyId,
+        type:           'expense',
+        category:       'mortgage_pi',
+        amount:         monthlyPI,
+        entry_style:    'dated',
+        date:           `${year}-${String(month).padStart(2, '0')}-01`,
+        year,
+        month,
+        auto_generated: true,
+      })
+    }
   }
 
   return entries
@@ -56,7 +58,7 @@ export function buildMortgageEntries(
 export async function generateMortgageTransactions(
   supabase: DBClient,
   propertyId: string,
-  mortgage: Mortgage,
+  mortgage: LoanHistory,
   from?: string | null,   // rental date of a former home
 ): Promise<void> {
   await supabase
@@ -75,7 +77,7 @@ export async function generateMortgageTransactions(
 export async function ensureMortgageEntriesUpToDate(
   supabase: DBClient,
   propertyId: string,
-  mortgage: Mortgage,
+  mortgage: LoanHistory,
   from?: string | null,   // rental date of a former home
 ): Promise<void> {
   const now = new Date()

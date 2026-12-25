@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { getViewer } from '@/lib/viewer'
 import { buildPropertyReport } from '@/lib/report'
 import { ReportClient } from './report-client'
+import { loanHistory } from '@/lib/loans'
 import type { Property, Mortgage, Transaction, YearlyMortgageSummary } from '@/lib/types'
 
 export default async function ReportPage({
@@ -28,12 +29,12 @@ export default async function ReportPage({
   const property = (propertyId ? properties.find((p) => p.id === propertyId) : undefined) ?? properties[0]
 
   const [mortgageResult, txnResult, summaryResult] = await Promise.all([
-    supabase.from('mortgages').select('*').eq('property_id', property.id).limit(1),
+    supabase.from('mortgages').select('*').eq('property_id', property.id),
     supabase.from('transactions').select('*').eq('property_id', property.id),
     supabase.from('yearly_mortgage_summaries').select('*').eq('property_id', property.id),
   ])
 
-  const mortgage = (mortgageResult.data?.[0] ?? null) as Mortgage | null
+  const mortgage = loanHistory(mortgageResult.data as Mortgage[] | null)
   const transactions = (txnResult.data ?? []) as Transaction[]
   const summaries = (summaryResult.data ?? []) as YearlyMortgageSummary[]
 

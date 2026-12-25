@@ -131,3 +131,44 @@ export function downPaymentFor(f: Pick<PropertyStepInput, 'hasLoan' | 'downPayme
     ? Number(f.downPaymentAmount) || 0
     : price * (Number(f.downPaymentPct) || 0) / 100
 }
+
+export interface RefinanceInput {
+  originalBalance: string
+  interestRate: string
+  termMonths: string
+  originationDate: string    // closing date of the new loan
+  startDate: string          // its first payment
+  closingCosts: string
+}
+
+/** Checks a refinance against the loan it pays off. */
+export function validateRefinance(
+  f: RefinanceInput,
+  previous: { start_date: string },
+  now = new Date(),
+): FieldErrors {
+  const e: FieldErrors = {}
+  if (!(num(f.originalBalance) > 0)) e.originalBalance = 'Enter the new loan amount.'
+
+  const rate = num(f.interestRate)
+  if (isNaN(rate)) e.interestRate = 'Enter the interest rate, for example 6.5.'
+  else if (rate < 0 || rate > 25) e.interestRate = 'Enter a rate between 0 and 25 percent.'
+
+  if (!LOAN_TERM_OPTIONS.some((o) => o.months === Number(f.termMonths))) e.termMonths = 'Pick a loan term.'
+
+  const closing = f.originationDate
+  if (!isValidDate(closing)) e.originationDate = 'Enter the closing date of the new loan.'
+  else if (closing > todayISO(now)) e.originationDate = 'The closing date can’t be in the future.'
+  else if (closing < previous.start_date.slice(0, 10)) e.originationDate = 'This should be after the first payment on the loan it replaced.'
+
+  if (!isValidDate(f.startDate)) e.startDate = 'Enter the date of the first payment.'
+  else if (!e.originationDate && f.startDate.slice(0, 7) <= closing.slice(0, 7)) {
+    e.startDate = 'The first payment is usually a month or two after closing.'
+  }
+
+  if (f.closingCosts.trim() !== '') {
+    const cc = num(f.closingCosts)
+    if (isNaN(cc) || cc < 0) e.closingCosts = 'Closing costs can’t be negative.'
+  }
+  return e
+}

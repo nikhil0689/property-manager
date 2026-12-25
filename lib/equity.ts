@@ -1,5 +1,6 @@
-import type { Property, Mortgage } from './types'
-import { getCurrentBalance, balanceSource, type LoanInputs } from './amortization'
+import type { Property } from './types'
+import type { LoanHistory } from './loans'
+import { getCurrentBalance, balanceSource, loanCash, type LoanInputs } from './amortization'
 
 export interface EquityBreakdown {
   currentLoanBalance: number
@@ -9,6 +10,7 @@ export interface EquityBreakdown {
   valueIsEstimate: boolean     // true when no market value has been entered
   downPayment: number
   principalPaid: number
+  refinanceAdded: number       // added to the loan by refinancing (negative: paid down at closing)
   total: number
 }
 
@@ -20,12 +22,13 @@ export interface EquityBreakdown {
  */
 export function computeCurrentEquity(
   property: Property,
-  mortgage: Mortgage | null,
+  mortgage: LoanHistory | null,
   inputs: LoanInputs = {},
 ): EquityBreakdown {
   const currentLoanBalance = mortgage ? getCurrentBalance(mortgage, inputs) : 0
   const src = balanceSource(inputs)
   const entered = Number(property.current_value)
+  const cash = mortgage ? loanCash(mortgage, inputs, currentLoanBalance) : null
   const currentPropertyValue = entered > 0 ? entered : Number(property.purchase_price)
 
   return {
@@ -35,7 +38,8 @@ export function computeCurrentEquity(
     currentPropertyValue,
     valueIsEstimate: !(entered > 0),
     downPayment: Number(property.down_payment),
-    principalPaid: mortgage ? Number(mortgage.original_balance) - currentLoanBalance : 0,
+    principalPaid: cash?.paydown ?? 0,
+    refinanceAdded: cash?.added ?? 0,
     total: currentPropertyValue - currentLoanBalance,
   }
 }

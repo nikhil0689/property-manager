@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { getViewer } from '@/lib/viewer'
 import { SettingsClient } from './settings-client'
+import { loanHistory } from '@/lib/loans'
 import type { Property, Mortgage } from '@/lib/types'
 
 export default async function SettingsPage({
@@ -31,14 +32,13 @@ export default async function SettingsPage({
     .from('mortgages')
     .select('*')
     .eq('property_id', property.id)
-    .limit(1)
 
   return (
     <SettingsClient
       key={property.id}
       properties={properties}
       property={property}
-      mortgage={(mortgages?.[0] ?? null) as Mortgage | null}
+      mortgage={loanHistory(mortgages as Mortgage[] | null)}
       email={user?.email ?? null}
     />
   )
