@@ -16,9 +16,12 @@ import { QuickAddDialog, type QuickAddConfig } from '@/components/quick-add-dial
 import { AddEntryFab } from '@/components/add-entry-fab'
 import { CategoryIcon } from '@/components/category-icon'
 import { PageHeader } from '@/components/page-header'
+import { Form1098Manager } from '@/components/form-1098-manager'
+import { loanSpans, type LoanHistory } from '@/lib/loans'
+import { rentalStartYear } from '@/lib/former-home'
 import {
   CATEGORY_LABELS, EXPENSE_CATEGORIES_USER, INCOME_CATEGORIES,
-  type Transaction, type TransactionCategory,
+  type Transaction, type TransactionCategory, type YearlyMortgageSummary,
 } from '@/lib/types'
 import { formatUSD, formatSignedUSD, formatDateShort, monthName, currentYear } from '@/lib/format'
 import type { Property } from '@/lib/types'
@@ -30,6 +33,8 @@ interface Props {
   property: Property
   transactions: Transaction[]
   filterYear: string
+  mortgage: LoanHistory | null
+  summaries: YearlyMortgageSummary[]   // every 1098 on the property
 }
 
 type TypeFilter = '' | 'income' | 'expense'
@@ -280,7 +285,7 @@ function InOutNet({ entries }: { entries: Transaction[] }) {
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 
-export function TransactionsClient({ property, transactions, filterYear }: Props) {
+export function TransactionsClient({ property, transactions, filterYear, mortgage, summaries }: Props) {
   const { blockIfDemo } = useViewOnly()
   const router   = useRouter()
   const supabase = createClient()
@@ -296,6 +301,7 @@ export function TransactionsClient({ property, transactions, filterYear }: Props
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null)
   const [deleteTransaction, setDeleteTransaction]   = useState<Transaction | null>(null)
   const [deleting, setDeleting]                     = useState(false)
+  const [year1098, setYear1098]                     = useState<number | null>(null)   // year whose 1098s are open
 
   // Years that have entries, newest first
   const yearOptions = useMemo(() => {
@@ -329,6 +335,24 @@ export function TransactionsClient({ property, transactions, filterYear }: Props
 
   const grouped  = useMemo(() => groupTransactions(filtered), [filtered])
   const overlaps = useMemo(() => findOverlaps(transactions), [transactions])
+
+  // Years a 1098 can be entered for: from the first loan (or the rental date of
+  // a former home) to now, plus any year that already has one.
+  const years1098 = useMemo(() => {
+    if (!mortgage) return []
+    const first = Math.max(Math.floor(loanSpans(mortgage)[0].openMonth / 12), rentalStartYear(property))
+    const ys = new Set(summaries.map((s) => s.year))
+    for (let y = first; y <= currentYear(); y++) ys.add(y)
+    return [...ys].sort((a, b) => b - a)
+  }, [mortgage, property, summaries])
+
+  // The header button starts on the year being looked at, else last year's forms.
+  function open1098() {
+    const wanted = [yearFilter ? parseInt(yearFilter) : null, currentYear() - 1].find((y) => y && years1098.includes(y))
+    setYear1098(wanted ?? years1098[0])
+  }
+
+  const count1098 = (year: number) => summaries.filter((s) => s.year === year).length
 
   async function confirmDelete() {
 
@@ -379,9 +403,16 @@ export function TransactionsClient({ property, transactions, filterYear }: Props
         title="Transactions"
         subtitle={<>{property.name} · {transactions.length.toLocaleString('en-US')} {transactions.length === 1 ? 'entry' : 'entries'}</>}
         actions={
-          <Button onClick={() => openQuickAdd()} className="hidden h-9 rounded-[10px] px-3.5 font-semibold md:inline-flex">
-            <IconPlus size={16} stroke={2.25} /> Add entry
-          </Button>
+          <>
+            {years1098.length > 0 && (
+              <Button variant="outline" onClick={open1098} className="h-9 rounded-[10px] px-3.5 font-semibold">
+                <IconBuildingBank size={16} /> Enter 1098
+              </Button>
+            )}
+            <Button onClick={() => openQuickAdd()} className="hidden h-9 rounded-[10px] px-3.5 font-semibold md:inline-flex">
+              <IconPlus size={16} stroke={2.25} /> Add entry
+            </Button>
+          </>
         }
       />
 
@@ -474,6 +505,15 @@ export function TransactionsClient({ property, transactions, filterYear }: Props
                 </div>
                 <div className="flex items-center gap-3">
                   <InOutNet entries={entries} />
+                  {years1098.includes(year) && (
+                    <button
+                      type="button"
+                      onClick={() => setYear1098(year)}
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
+                    >
+                      {count1098(year) === 0 ? 'Add 1098' : count1098(year) === 1 ? '1098 ✓' : `${count1098(year)} 1098s ✓`}
+                    </button>
+                  )}
                   <Link
                     href={`/transactions/${year}?propertyId=${property.id}`}
                     className="inline-flex h-7 items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--bg-surface)] pl-3 pr-2 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
@@ -549,6 +589,17 @@ export function TransactionsClient({ property, transactions, filterYear }: Props
       )}
 
       <AddEntryFab onClick={() => openQuickAdd()} />
+
+      {mortgage && year1098 !== null && (
+        <Form1098Manager
+          propertyId={property.id}
+          mortgage={mortgage}
+          summaries={summaries}
+          years={years1098}
+          initialYear={year1098}
+          onClose={() => setYear1098(null)}
+        />
+      )}
 
       {/* Phone filter sheet */}
       <Dialog open={filterSheetOpen} onOpenChange={setFilterSheetOpen}>
