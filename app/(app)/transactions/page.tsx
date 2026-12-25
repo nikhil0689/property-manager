@@ -5,7 +5,7 @@ import { TransactionsClient } from './transactions-client'
 import { ensureMortgageEntriesUpToDate } from '@/lib/mortgage-auto-gen'
 import { isFormerHome, rentalStartDate } from '@/lib/former-home'
 import { loanHistory } from '@/lib/loans'
-import type { Property, Mortgage, Transaction } from '@/lib/types'
+import type { Property, Mortgage, Transaction, YearlyMortgageSummary } from '@/lib/types'
 
 export default async function TransactionsPage({
   searchParams,
@@ -53,6 +53,11 @@ export default async function TransactionsPage({
 
   const { data: transactions } = await query
 
+  const { data: summaries } = await supabase
+    .from('yearly_mortgage_summaries')
+    .select('*')
+    .eq('property_id', property.id)
+
   return (
     <TransactionsClient
       key={property.id}
@@ -60,6 +65,8 @@ export default async function TransactionsPage({
       property={property}
       transactions={(transactions ?? []) as Transaction[]}
       filterYear={yearParam ?? ''}
+      mortgage={mortgage}
+      summaries={(summaries ?? []) as YearlyMortgageSummary[]}
     />
   )
 }
