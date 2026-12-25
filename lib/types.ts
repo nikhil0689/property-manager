@@ -33,6 +33,8 @@ export interface Mortgage {
   // Optional: the balance on a recent statement, after that month's payment
   actual_balance: number | null
   actual_balance_date: string | null
+  // Closing costs of a refinance. Empty for the first loan, whose costs are on the property.
+  closing_costs?: number | null
 }
 
 export interface AmortizationEntry {
@@ -61,6 +63,11 @@ export interface YearlyMortgageSummary {
   escrow_refund: number | null
   source: string
   entered_at: string
+  // Several 1098s can cover one year: a refinance, or a new mortgage company.
+  mortgage_id?: string | null        // which loan; empty on older rows
+  lender?: string | null             // who sent the form
+  period_start_month?: number        // months the form covers, 1–12 (default all year)
+  period_end_month?: number
 }
 
 export type TransactionType = 'income' | 'expense'

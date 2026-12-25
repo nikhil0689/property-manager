@@ -54,7 +54,7 @@ export function ReportClient({ property, report }: { property: Property; report:
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Stat label="Money in" value={formatUSD(t.income)} sub="Rent and other income, escrow refunds left out" />
         <Stat label="Money out" value={formatUSD(t.cashIn)} sub="Every dollar spent, including down payment and principal" />
-        <Stat label="Net cash flow" value={signed(t.netCash)} tone={t.netCash >= 0 ? 'pos' : 'neg'} sub="Money in minus money out" />
+        <Stat label="Net cash flow" value={signed(t.netCash)} tone={t.netCash >= 0 ? 'pos' : 'neg'} sub={t.refinanceCash !== 0 ? 'Money in minus money out, plus refinance cash' : 'Money in minus money out'} />
       </section>
 
       <EquitySection property={property} report={report} />
@@ -76,6 +76,9 @@ export function ReportClient({ property, report }: { property: Property; report:
           <Row label="Mortgage interest" value={`−${formatUSD(t.interest)}`} />
           <Row label="Principal paid (regular and extra)" value={`−${formatUSD(t.principal)}`} />
           <Row label="Capital improvements" value={`−${formatUSD(t.capitalImprovements)}`} />
+          {t.refinanceCash !== 0 && (
+            <Row label="Refinance cash, after closing costs" value={signed(t.refinanceCash)} />
+          )}
           <Row label="Net cash flow" value={signed(t.netCash)} strong tone={t.netCash >= 0 ? 'pos' : 'neg'} />
         </div>
         <p className="text-xs text-[var(--text-muted)] mt-3">
@@ -123,10 +126,16 @@ export function ReportClient({ property, report }: { property: Property; report:
           </tbody>
         </table>
         <p className="text-xs text-[var(--text-muted)] mt-3">
-          ✓ interest from your 1098; other years are calculated from the loan. Principal is the drop in loan balance that year,
+          ✓ interest from your 1098; other years are calculated from the loan. Principal is what you paid off that year,
           regular and extra together. Cash-on-cash is cash flow after interest divided by the down payment, closing costs and
           improvements put in so far.
         </p>
+        {years.filter((r) => r.refinanceCash !== 0).map((r) => (
+          <p key={r.year} className="text-xs text-[var(--text-muted)] mt-1">
+            Refinanced in {r.year}: {r.refinanceCash > 0 ? `${formatUSD(r.refinanceCash)} cash to you` : `${formatUSD(-r.refinanceCash)} paid`} after
+            closing costs. A new loan balance isn&apos;t counted as principal paid.
+          </p>
+        ))}
       </section>
     </div>
   )

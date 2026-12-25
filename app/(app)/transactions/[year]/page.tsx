@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { getViewer } from '@/lib/viewer'
 import { YearSummaryClient } from './year-summary-client'
+import { loanHistory } from '@/lib/loans'
 import type { Property, Mortgage, Transaction, YearlyMortgageSummary } from '@/lib/types'
 
 export default async function YearSummaryPage({
@@ -40,18 +41,18 @@ export default async function YearSummaryPage({
     supabase
       .from('mortgages')
       .select('*')
-      .eq('property_id', property.id)
-      .limit(1),
+      .eq('property_id', property.id),
     supabase
       .from('yearly_mortgage_summaries')
       .select('*')
       .eq('property_id', property.id)
-      .eq('year', year)
-      .limit(1),
+      .eq('year', year),
   ])
 
-  const mortgage       = (mortgageResult.data?.[0] ?? null) as Mortgage | null
-  const mortgageSummary = (summaryResult.data?.[0] ?? null) as YearlyMortgageSummary | null
+  const mortgage       = loanHistory(mortgageResult.data as Mortgage[] | null)
+  // In month order. Sorted here so the page still loads before migration 018 has run.
+  const mortgageSummaries = ((summaryResult.data ?? []) as YearlyMortgageSummary[])
+    .sort((a, b) => (a.period_start_month ?? 1) - (b.period_start_month ?? 1))
 
   return (
     <YearSummaryClient
@@ -60,7 +61,7 @@ export default async function YearSummaryPage({
       transactions={(txnResult.data ?? []) as Transaction[]}
       year={year}
       mortgage={mortgage}
-      mortgageSummary={mortgageSummary}
+      mortgageSummaries={mortgageSummaries}
     />
   )
 }

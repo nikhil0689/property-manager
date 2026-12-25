@@ -12,12 +12,13 @@ import { QuickAddDialog, type QuickAddConfig } from '@/components/quick-add-dial
 import { AddEntryFab } from '@/components/add-entry-fab'
 import { PageHeader } from '@/components/page-header'
 import { computeCurrentEquity } from '@/lib/equity'
-import { getYearScheduleTotals, buildLoanInputs } from '@/lib/amortization'
+import { buildLoanInputs, yearInterest } from '@/lib/amortization'
+import type { LoanHistory } from '@/lib/loans'
 import { summarizeTransactions } from '@/lib/cashflow'
 import { createClient } from '@/lib/supabase/client'
 import { formatUSD, formatSignedUSD, formatUSDCompact, formatMonthYear, MONTHS, monthName, currentYear } from '@/lib/format'
 import { keyCategories, type Transaction, type YearStatus, type YearlyMortgageSummary } from '@/lib/types'
-import type { Property, Mortgage } from '@/lib/types'
+import type { Property } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useViewOnly } from '@/components/view-only'
 import { isFormerHome, rentalStartDate, rentalStartYear } from '@/lib/former-home'
@@ -25,7 +26,7 @@ import { isFormerHome, rentalStartDate, rentalStartYear } from '@/lib/former-hom
 interface Props {
   properties: Property[]
   property: Property
-  mortgage: Mortgage | null
+  mortgage: LoanHistory | null
   transactions: Transaction[]
   yearStatuses: Record<number, YearStatus>
   year: number
@@ -101,18 +102,15 @@ export function DashboardClient({ property, mortgage, transactions, yearStatuses
   const totalExpenses   = transactions.filter((t) => t.type === 'expense').reduce((s, t) => s + Number(t.amount), 0)
   const operatingExpenses = cf.operatingExpenses
 
-  // Interest for selected year: prefer 1098 verified, fall back to amortization schedule
-  const yearSummary = yearlySummaries.find((s) => s.year === year) ?? null
+  // Interest for selected year: the 1098s entered for it, plus the schedule for anything they don't cover
   let interestPaid = 0
-  let interestSource: 'verified' | 'estimated' = 'estimated'
-  if (yearSummary?.interest_paid) {
-    interestPaid = yearSummary.interest_paid
-    interestSource = 'verified'
-  } else if (mortgage) {
+  let interestSource: 'verified' | 'partly' | 'estimated' = 'estimated'
+  if (mortgage) {
     const now = new Date()
     const upToMonth = year === now.getFullYear() ? now.getMonth() + 1 : undefined
-    interestPaid = getYearScheduleTotals(mortgage, year, upToMonth, loanInputs).interest
-    interestSource = 'estimated'
+    const result = yearInterest(mortgage, yearlySummaries, year, upToMonth, loanInputs)
+    interestPaid = result.interest
+    interestSource = result.source === '1098' ? 'verified' : result.source === 'mixed' ? 'partly' : 'estimated'
   }
 
   // Operating CF = income − operating expenses − interest (excl. principal only)
@@ -182,8 +180,10 @@ export function DashboardClient({ property, mortgage, transactions, yearStatuses
         : 'Estimated · schedule + extra principal'
 
   const operatingCFSub = interestSource === 'verified'
-    ? `Interest from ${year} 1098`
-    : 'Interest estimated from schedule'
+    ? `Interest from your ${year} 1098${yearlySummaries.filter((y) => y.year === year).length > 1 ? 's' : ''}`
+    : interestSource === 'partly'
+      ? 'Interest from 1098 and schedule'
+      : 'Interest estimated from schedule'
 
   const netCFSub = emptyYears.length > 0
     ? `No data for ${emptyYears.join(', ')}`
@@ -443,6 +443,12 @@ export function DashboardClient({ property, mortgage, transactions, yearStatuses
             <div className="h-2" />
             <Row label={mortgage ? 'Down payment' : 'Paid in cash'} value={formatUSD(equity.downPayment)} />
             <Row label="Principal paid" value={formatUSD(equity.principalPaid)} />
+            {Math.abs(equity.refinanceAdded) >= 1 && (
+              <Row
+                label={equity.refinanceAdded > 0 ? 'Added to the loan at refinance' : 'Paid down at refinance'}
+                value={formatSignedUSD(-equity.refinanceAdded)}
+              />
+            )}
             <Row
               label="Appreciation"
               value={appreciation !== null ? formatSignedUSD(appreciation) : '—'}

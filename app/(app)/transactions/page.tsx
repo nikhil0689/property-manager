@@ -4,6 +4,7 @@ import { getViewer } from '@/lib/viewer'
 import { TransactionsClient } from './transactions-client'
 import { ensureMortgageEntriesUpToDate } from '@/lib/mortgage-auto-gen'
 import { isFormerHome, rentalStartDate } from '@/lib/former-home'
+import { loanHistory } from '@/lib/loans'
 import type { Property, Mortgage, Transaction } from '@/lib/types'
 
 export default async function TransactionsPage({
@@ -32,9 +33,8 @@ export default async function TransactionsPage({
     .from('mortgages')
     .select('*')
     .eq('property_id', property.id)
-    .limit(1)
 
-  const mortgage = (mortgages?.[0] ?? null) as Mortgage | null
+  const mortgage = loanHistory(mortgages as Mortgage[] | null)
   // The demo is read-only, so it never writes catch-up mortgage entries.
   if (mortgage && !viewer.isDemo) {
     await ensureMortgageEntriesUpToDate(supabase, property.id, mortgage, isFormerHome(property) ? rentalStartDate(property) : null)

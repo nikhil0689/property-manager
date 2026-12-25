@@ -4,6 +4,7 @@ import { getViewer } from '@/lib/viewer'
 import { computeCurrentEquity } from '@/lib/equity'
 import { buildLoanInputs } from '@/lib/amortization'
 import { SellCalculator } from './sell-calculator'
+import { loanHistory } from '@/lib/loans'
 import type { Property, Mortgage, YearlyMortgageSummary, SaleScenario, Transaction } from '@/lib/types'
 
 export default async function SellPage({
@@ -27,8 +28,7 @@ export default async function SellPage({
     supabase
       .from('mortgages')
       .select('*')
-      .eq('property_id', property_id)
-      .limit(1),
+      .eq('property_id', property_id),
     supabase
       .from('yearly_mortgage_summaries')
       .select('*')
@@ -48,7 +48,7 @@ export default async function SellPage({
   if (!propResult.data) notFound()
 
   const property = propResult.data as Property
-  const mortgage = (mortgageResult.data?.[0] ?? null) as Mortgage | null
+  const mortgage = loanHistory(mortgageResult.data as Mortgage[] | null)
   const yearlySummaries = (summaryResult.data ?? []) as YearlyMortgageSummary[]
   const allTransactions = (txnResult.data ?? []) as Transaction[]
   const capitalImprovementTxns = allTransactions.filter((t) => t.category === 'capital_improvement')

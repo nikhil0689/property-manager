@@ -6,6 +6,7 @@ import { ensureMortgageEntriesUpToDate } from '@/lib/mortgage-auto-gen'
 import { isFormerHome, rentalStartDate, rentalStartYear } from '@/lib/former-home'
 import { currentYear } from '@/lib/format'
 import { getYearStatus } from '@/lib/types'
+import { loanHistory } from '@/lib/loans'
 import type { Property, Mortgage, Transaction, YearStatus, YearlyMortgageSummary } from '@/lib/types'
 
 export default async function DashboardPage({
@@ -35,9 +36,8 @@ export default async function DashboardPage({
     .from('mortgages')
     .select('*')
     .eq('property_id', property.id)
-    .limit(1)
 
-  const mortgage = (mortgages?.[0] ?? null) as Mortgage | null
+  const mortgage = loanHistory(mortgages as Mortgage[] | null)
 
   // The demo is read-only, so it never writes catch-up mortgage entries.
   if (mortgage && !viewer.isDemo) {

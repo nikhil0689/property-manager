@@ -8,16 +8,18 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AlertTriangle, CheckCircle2, Trash2 } from 'lucide-react'
-import { scheduledPrincipalFromBalance } from '@/lib/amortization'
-import { formatUSD } from '@/lib/format'
-import type { Mortgage, YearlyMortgageSummary, Transaction } from '@/lib/types'
+import { formatUSD, formatMonthYear } from '@/lib/format'
+import { loanSpans, heldMonths, type LoanHistory } from '@/lib/loans'
+import { plan1098, summarizeYear1098s, suggestPeriod, loanSpanOfForm, periodLabel, MONTH_NAMES } from '@/lib/form-1098'
+import type { YearlyMortgageSummary, Transaction } from '@/lib/types'
 import { useViewOnly } from '@/components/view-only'
 
 interface Props {
   open: boolean
   propertyId: string
   year: number
-  mortgage: Mortgage
+  mortgage: LoanHistory
+  forms: YearlyMortgageSummary[]           // every 1098 already entered for this year
   existingSummary: YearlyMortgageSummary | null
   yearTransactions: Transaction[]
   onClose: () => void
@@ -25,6 +27,7 @@ interface Props {
 }
 
 interface FormState {
+  lender: string
   interest_paid: string
   beginning_balance: string
   ending_balance: string
@@ -40,7 +43,8 @@ type ExtraPrincipalStatus = 'none' | 'created' | 'reconciled' | 'mismatch' | 'mi
 
 interface PostSaveState {
   extraPrincipal: number
-  scheduledPrincipal: number
+  extras: { amount: number; month: number | null }[]
+  totals: { escrowRefund: number }
   duplicates: { category: string; manualTotal: number; escrowAmount: number; manualIds: string[] }[]
   deletingId: string | null
   extraPrincipalStatus: ExtraPrincipalStatus
@@ -48,6 +52,8 @@ interface PostSaveState {
   manualExtraIds: string[]
   escrowRefundDuplicate: { manualTotal: number; refundAmount: number; manualIds: string[] } | null
 }
+
+const SELECT_CLASS = 'w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm text-[var(--text-primary)]'
 
 function numVal(s: string): number {
   const v = parseFloat(s.replace(/,/g, ''))
@@ -59,20 +65,34 @@ function toStr(v: number | null | undefined): string {
   return String(v)
 }
 
-const ESCROW_EXPENSE_CATEGORIES: { field: keyof FormState; category: string }[] = [
-  { field: 'escrow_insurance', category: 'home_insurance' },
-  { field: 'escrow_taxes',     category: 'property_tax' },
-  { field: 'pmi_paid',         category: 'pmi' },
-]
+const DETECTED_NOTE = 'Detected from 1098 data'
 
 export function Form1098Dialog({
-  open, propertyId, year, mortgage, existingSummary, yearTransactions, onClose, onSuccess,
+  open, propertyId, year, mortgage, forms, existingSummary, yearTransactions, onClose, onSuccess,
 }: Props) {
   const { blockIfDemo } = useViewOnly()
   const router = useRouter()
   const supabase = createClient()
 
+  const loanChoices = loanSpans(mortgage).filter((span) => heldMonths(span, year))
+
+  const [period, setPeriod] = useState(() => {
+    if (!existingSummary) return suggestPeriod(mortgage, forms, year)
+    return {
+      loanId: loanSpanOfForm(mortgage, existingSummary).loan.id,
+      from: existingSummary.period_start_month ?? 1,
+      to: existingSummary.period_end_month ?? 12,
+    }
+  })
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+
+  const span = loanChoices.find((c) => c.loan.id === period.loanId)
+  const held = span ? heldMonths(span, year) : null
+  const paidOff = !!span && !!held && span.closeMonth !== Infinity && span.closeMonth < year * 12 + 12 && period.to >= held.to
+  const moved = !paidOff && period.to < 12
+
   const [form, setForm] = useState<FormState>(() => ({
+    lender:                 existingSummary?.lender ?? '',
     interest_paid:          toStr(existingSummary?.interest_paid),
     beginning_balance:      toStr(existingSummary?.beginning_balance),
     ending_balance:         toStr(existingSummary?.ending_balance),
@@ -107,22 +127,127 @@ export function Form1098Dialog({
     )
   }
 
+  function draft() {
+    return {
+      id: existingSummary?.id,
+      loanId: period.loanId,
+      from: period.from,
+      to: period.to,
+      beginningBalance: numVal(form.beginning_balance),
+      endingBalance: form.ending_balance.trim() === '' ? null : numVal(form.ending_balance),
+    }
+  }
+
+  // Shown before saving: what this form changes on the year's other forms.
+  const preview = plan1098(mortgage, year, forms, draft())
+  const changedForms = 'error' in preview ? [] : preview.updates.flatMap((u) => {
+    const before = forms.find((f) => f.id === u.id)!
+    const sameMonths = (before.period_start_month ?? 1) === u.period_start_month && (before.period_end_month ?? 12) === u.period_end_month
+    return sameMonths ? [] : [{ id: u.id, lender: before.lender, months: periodLabel(u.period_start_month!, u.period_end_month!) }]
+  })
+
+  // Entries the app derives from the 1098s are rebuilt from all of the year's forms together.
+  async function rebuildEntries() {
+    const { data, error: readError } = await supabase
+      .from('yearly_mortgage_summaries')
+      .select('*')
+      .eq('property_id', propertyId)
+      .eq('year', year)
+    if (readError) throw readError
+    const totals = summarizeYear1098s(mortgage, (data ?? []) as YearlyMortgageSummary[])
+
+    // Delete all paid_via_escrow expense transactions (re-created below)
+    await supabase
+      .from('transactions')
+      .delete()
+      .eq('property_id', propertyId)
+      .eq('year', year)
+      .eq('paid_via_escrow', true)
+
+    // Delete extra_principal detected from prior 1098 entry
+    await supabase
+      .from('transactions')
+      .delete()
+      .eq('property_id', propertyId)
+      .eq('year', year)
+      .eq('category', 'extra_principal')
+      .eq('entry_style', 'annual_lump')
+      .eq('notes', DETECTED_NOTE)
+
+    // Delete escrow_refund income created from prior 1098 entry
+    await supabase
+      .from('transactions')
+      .delete()
+      .eq('property_id', propertyId)
+      .eq('year', year)
+      .eq('category', 'escrow_refund')
+      .eq('notes', 'Escrow refund from 1098')
+
+    const rows: object[] = []
+    const escrow = [
+      { category: 'home_insurance', amount: totals.escrowInsurance, notes: 'From 1098 escrow disbursement' },
+      { category: 'property_tax',   amount: totals.escrowTaxes,     notes: 'From 1098 escrow disbursement' },
+      { category: 'pmi',            amount: totals.pmi,             notes: 'From 1098 PMI' },
+    ]
+    for (const e of escrow) {
+      if (e.amount <= 0) continue
+      rows.push({
+        property_id: propertyId, type: 'expense', category: e.category, amount: e.amount,
+        entry_style: 'annual_lump', year, paid_via_escrow: true, auto_generated: false, notes: e.notes,
+      })
+    }
+    if (totals.escrowRefund > 0) {
+      rows.push({
+        property_id: propertyId, type: 'income', category: 'escrow_refund', amount: totals.escrowRefund,
+        entry_style: 'annual_lump', year, paid_via_escrow: false, auto_generated: false,
+        notes: 'Escrow refund from 1098',
+      })
+    }
+    // Extra principal already entered by hand is reconciled, never added again —
+    // otherwise the same payment would be counted twice.
+    if (manualExtraEntries().length === 0) rows.push(...totals.extras.map(detectedExtra))
+
+    if (rows.length > 0) {
+      const { error: err } = await supabase.from('transactions').insert(rows)
+      if (err) throw err
+    }
+    return totals
+  }
+
+  function manualExtraEntries() {
+    return yearTransactions.filter(
+      (t) => t.category === 'extra_principal' && !t.auto_generated && t.notes !== DETECTED_NOTE
+    )
+  }
+
+  function detectedExtra(extra: { amount: number; month: number | null }) {
+    return {
+      property_id: propertyId, type: 'expense', category: 'extra_principal',
+      amount: extra.amount, entry_style: 'annual_lump', year, month: extra.month,
+      paid_via_escrow: false, auto_generated: false,
+      notes: DETECTED_NOTE,
+    }
+  }
+
   async function handleSave() {
 
     if (blockIfDemo()) return
     setError(null)
     const interestPaid   = numVal(form.interest_paid)
     const beginBalance   = numVal(form.beginning_balance)
-    const endBalance     = numVal(form.ending_balance)
 
-    if (!interestPaid || !beginBalance || !endBalance) {
-      setError('Interest paid, beginning balance, and ending balance are required.')
+    if (!interestPaid || !beginBalance) {
+      setError('Interest paid and beginning balance are required.')
+      return
+    }
+    const plan = plan1098(mortgage, year, forms, draft())
+    if ('error' in plan) {
+      setError(plan.error)
       return
     }
 
     setSaving(true)
     try {
-      const principalPaid    = beginBalance - endBalance
       const pmiPaid          = numVal(form.pmi_paid)
       const escrowInsurance  = numVal(form.escrow_insurance)
       const escrowTaxes      = numVal(form.escrow_taxes)
@@ -134,10 +259,15 @@ export function Form1098Dialog({
       const summaryPayload = {
         property_id:            propertyId,
         year,
+        // With one loan there's nothing to record, and a refinance added later can still claim this form.
+        mortgage_id:            mortgage.later?.length ? period.loanId : null,
+        lender:                 form.lender.trim() || null,
+        period_start_month:     plan.from,
+        period_end_month:       plan.to,
         interest_paid:          interestPaid,
         beginning_balance:      beginBalance,
-        ending_balance:         endBalance,
-        principal_paid:         principalPaid,
+        ending_balance:         plan.endingBalance,
+        principal_paid:         plan.principalPaid,
         pmi_paid:               pmiPaid || null,
         escrow_insurance:       escrowInsurance || null,
         escrow_taxes:           escrowTaxes || null,
@@ -161,122 +291,43 @@ export function Form1098Dialog({
         if (err) throw err
       }
 
-      // Delete all paid_via_escrow expense transactions (re-created below)
-      await supabase
-        .from('transactions')
-        .delete()
-        .eq('property_id', propertyId)
-        .eq('year', year)
-        .eq('paid_via_escrow', true)
-
-      // Delete extra_principal detected from prior 1098 entry
-      await supabase
-        .from('transactions')
-        .delete()
-        .eq('property_id', propertyId)
-        .eq('year', year)
-        .eq('category', 'extra_principal')
-        .eq('entry_style', 'annual_lump')
-        .eq('notes', 'Detected from 1098 data')
-
-      // Delete escrow_refund income created from prior 1098 entry
-      await supabase
-        .from('transactions')
-        .delete()
-        .eq('property_id', propertyId)
-        .eq('year', year)
-        .eq('category', 'escrow_refund')
-        .eq('notes', 'Escrow refund from 1098')
-
-      // Create escrow-sourced expense transactions
-      const escrowInserts: object[] = []
-      if (escrowInsurance > 0) {
-        escrowInserts.push({
-          property_id: propertyId, type: 'expense', category: 'home_insurance',
-          amount: escrowInsurance, entry_style: 'annual_lump', year,
-          paid_via_escrow: true, auto_generated: false,
-          notes: 'From 1098 escrow disbursement',
-        })
-      }
-      if (escrowTaxes > 0) {
-        escrowInserts.push({
-          property_id: propertyId, type: 'expense', category: 'property_tax',
-          amount: escrowTaxes, entry_style: 'annual_lump', year,
-          paid_via_escrow: true, auto_generated: false,
-          notes: 'From 1098 escrow disbursement',
-        })
-      }
-      if (pmiPaid > 0) {
-        escrowInserts.push({
-          property_id: propertyId, type: 'expense', category: 'pmi',
-          amount: pmiPaid, entry_style: 'annual_lump', year,
-          paid_via_escrow: true, auto_generated: false,
-          notes: 'From 1098 PMI',
-        })
-      }
-      if (escrowInserts.length > 0) {
-        const { error: err } = await supabase.from('transactions').insert(escrowInserts)
+      // Hand the other forms their new months and balances
+      for (const { id, ...changes } of plan.updates) {
+        const { error: err } = await supabase.from('yearly_mortgage_summaries').update(changes).eq('id', id)
         if (err) throw err
       }
 
-      // Create escrow_refund income transaction if applicable
-      if (escrowRefund > 0) {
-        const { error: err } = await supabase.from('transactions').insert({
-          property_id: propertyId, type: 'income', category: 'escrow_refund',
-          amount: escrowRefund, entry_style: 'annual_lump', year,
-          paid_via_escrow: false, auto_generated: false,
-          notes: 'Escrow refund from 1098',
-        })
-        if (err) throw err
-      }
+      const totals = await rebuildEntries()
+      const extraPrincipal = totals.extraTotal
 
-      // Extra principal = principal paid − what the required payments alone would have paid,
-      // starting from this 1098's own beginning balance. Starting from the original
-      // schedule would report phantom extra principal in every year after a prepayment,
-      // because a lower balance means more of each payment goes to principal.
-      const scheduledPrincipal = scheduledPrincipalFromBalance(mortgage, beginBalance, year)
-      const extraPrincipal = principalPaid - scheduledPrincipal
-
-      const manualExtras = yearTransactions.filter(
-        (t) => t.category === 'extra_principal' && !t.auto_generated && t.notes !== 'Detected from 1098 data'
-      )
+      const manualExtras = manualExtraEntries()
       const manualExtraTotal = manualExtras.reduce((s, t) => s + t.amount, 0)
       const manualExtraIds   = manualExtras.map((t) => t.id)
 
       let extraPrincipalStatus: ExtraPrincipalStatus = 'none'
-
-      // Any year with extra principal already entered by hand is reconciled, never
-      // added again — otherwise the same payment would be counted twice.
       if (manualExtras.length > 0) {
         const diff = Math.abs(manualExtraTotal - extraPrincipal)
         extraPrincipalStatus = diff <= 50 ? 'reconciled' : 'mismatch'
-      } else if (extraPrincipal > 50) {
+      } else if (totals.extras.length > 0) {
         extraPrincipalStatus = 'created'
-        await supabase.from('transactions').insert({
-          property_id: propertyId, type: 'expense', category: 'extra_principal',
-          amount: extraPrincipal, entry_style: 'annual_lump', year,
-          paid_via_escrow: false, auto_generated: false,
-          notes: 'Detected from 1098 data',
-        })
       }
 
       // Duplicate detection: expense escrow categories
-      const escrowCatsAdded = ESCROW_EXPENSE_CATEGORIES
-        .filter(({ field }) => numVal(form[field]) > 0)
-        .map(({ category }) => category)
-
+      const escrowAmounts = [
+        { category: 'home_insurance', amount: totals.escrowInsurance },
+        { category: 'property_tax',   amount: totals.escrowTaxes },
+        { category: 'pmi',            amount: totals.pmi },
+      ]
       const duplicates: PostSaveState['duplicates'] = []
-      for (const cat of escrowCatsAdded) {
+      for (const { category, amount } of escrowAmounts) {
+        if (amount <= 0) continue
         const manual = yearTransactions.filter(
-          (t) => t.category === cat && !t.paid_via_escrow && !t.auto_generated
+          (t) => t.category === category && !t.paid_via_escrow && !t.auto_generated
         )
         if (manual.length > 0) {
           const manualTotal = manual.reduce((s, t) => s + t.amount, 0)
-          const escrowAmt   = cat === 'home_insurance' ? escrowInsurance
-                            : cat === 'property_tax'   ? escrowTaxes
-                            : pmiPaid
           duplicates.push({
-            category: cat, manualTotal, escrowAmount: escrowAmt,
+            category, manualTotal, escrowAmount: amount,
             manualIds: manual.map((t) => t.id),
           })
         }
@@ -284,26 +335,44 @@ export function Form1098Dialog({
 
       // Duplicate detection: escrow_refund income
       let escrowRefundDuplicate: PostSaveState['escrowRefundDuplicate'] = null
-      if (escrowRefund > 0) {
+      if (totals.escrowRefund > 0) {
         const manualRefunds = yearTransactions.filter(
           (t) => t.category === 'escrow_refund' && t.notes !== 'Escrow refund from 1098'
         )
         if (manualRefunds.length > 0) {
           escrowRefundDuplicate = {
             manualTotal:  manualRefunds.reduce((s, t) => s + t.amount, 0),
-            refundAmount: escrowRefund,
+            refundAmount: totals.escrowRefund,
             manualIds:    manualRefunds.map((t) => t.id),
           }
         }
       }
 
       setPostSave({
-        extraPrincipal, scheduledPrincipal, duplicates, deletingId: null,
+        extraPrincipal, extras: totals.extras, totals, duplicates, deletingId: null,
         extraPrincipalStatus, manualExtraTotal, manualExtraIds,
         escrowRefundDuplicate,
       })
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save.')
+      setError((err as { message?: string })?.message ?? 'Failed to save.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleDelete() {
+
+    if (blockIfDemo() || !existingSummary) return
+    setError(null)
+    setSaving(true)
+    try {
+      const { error: err } = await supabase.from('yearly_mortgage_summaries').delete().eq('id', existingSummary.id)
+      if (err) throw err
+      await rebuildEntries()
+      onSuccess()
+      onClose()
+    } catch (err: unknown) {
+      setError((err as { message?: string })?.message ?? 'Failed to delete.')
     } finally {
       setSaving(false)
     }
@@ -343,13 +412,8 @@ export function Form1098Dialog({
       for (const id of postSave.manualExtraIds) {
         await supabase.from('transactions').delete().eq('id', id)
       }
-      if (postSave.extraPrincipal > 50) {
-        await supabase.from('transactions').insert({
-          property_id: propertyId, type: 'expense', category: 'extra_principal',
-          amount: postSave.extraPrincipal, entry_style: 'annual_lump', year,
-          paid_via_escrow: false, auto_generated: false,
-          notes: 'Detected from 1098 data',
-        })
+      if (postSave.extras.length > 0) {
+        await supabase.from('transactions').insert(postSave.extras.map(detectedExtra))
       }
     }
     setPostSave((prev) => prev ? { ...prev, extraPrincipalStatus: 'mismatch_resolved' } : prev)
@@ -383,9 +447,9 @@ export function Form1098Dialog({
               </div>
 
               {/* Escrow refund income auto-created */}
-              {numVal(form.escrow_refund) > 0 && !postSave.escrowRefundDuplicate && (
+              {postSave.totals.escrowRefund > 0 && !postSave.escrowRefundDuplicate && (
                 <div className="rounded-lg bg-[var(--positive-soft)] border border-[var(--positive)]/30 px-3 py-2.5 text-sm text-[var(--positive)]">
-                  An escrow refund of <strong>{formatUSD(numVal(form.escrow_refund))}</strong> has been recorded for {year}. It&apos;s listed for reference and not counted as income.
+                  An escrow refund of <strong>{formatUSD(postSave.totals.escrowRefund)}</strong> has been recorded for {year}. It&apos;s listed for reference and not counted as income.
                 </div>
               )}
 
@@ -537,15 +601,87 @@ export function Form1098Dialog({
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>{existingSummary ? 'Edit' : 'Enter'} 1098 — {year}</DialogTitle>
+              <DialogTitle>{existingSummary ? 'Edit' : forms.length ? 'Add another' : 'Enter'} 1098 — {year}</DialogTitle>
             </DialogHeader>
 
             <div className="space-y-4 py-2">
               <div className="space-y-3">
+                <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--text-secondary)]">Who and when</p>
+                {loanChoices.length > 1 && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="f1098-loan" className="text-sm">Which loan</Label>
+                    <select
+                      id="f1098-loan"
+                      value={period.loanId}
+                      onChange={(e) => {
+                        const next = loanChoices.find((c) => c.loan.id === e.target.value)!
+                        const months = heldMonths(next, year)!
+                        setPeriod({ loanId: next.loan.id, from: months.from, to: next.closeMonth === Infinity ? 12 : months.to })
+                      }}
+                      className={SELECT_CLASS}
+                    >
+                      {loanChoices.map(({ loan }) => (
+                        <option key={loan.id} value={loan.id}>
+                          {formatMonthYear((loan.origination_date ?? loan.start_date).slice(0, 7))} loan · {formatUSD(loan.original_balance)} at {+(loan.interest_rate * 100).toFixed(3)}%
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <Label htmlFor="f1098-lender" className="text-sm">
+                    Lender or servicer
+                    <span className="ml-1.5 text-xs text-muted-foreground font-normal">optional</span>
+                  </Label>
+                  <Input
+                    id="f1098-lender"
+                    value={form.lender}
+                    onChange={(e) => setForm((prev) => ({ ...prev, lender: e.target.value }))}
+                    placeholder="Who sent this form"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  {(['from', 'to'] as const).map((key) => (
+                    <div key={key} className="space-y-1.5">
+                      <Label htmlFor={`f1098-${key}`} className="text-sm">{key === 'from' ? 'First month' : 'Last month'}</Label>
+                      <select
+                        id={`f1098-${key}`}
+                        value={period[key]}
+                        onChange={(e) => setPeriod((p) => ({ ...p, [key]: Number(e.target.value) }))}
+                        className={SELECT_CLASS}
+                      >
+                        {MONTH_NAMES.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  Leave it at the whole year unless you got a second 1098, after a refinance or because your loan
+                  moved to another company. Then enter each form with the months it covers.
+                </p>
+                {changedForms.map((f) => (
+                  <p key={f.id} className="text-xs text-[var(--accent)] leading-relaxed">
+                    Saving also changes your {f.lender ? `${f.lender} ` : 'other '}1098 to {f.months}.
+                  </p>
+                ))}
+              </div>
+
+              <div className="space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--text-secondary)]">From your 1098</p>
                 {field('interest_paid',     'Mortgage interest paid (Box 1)')}
-                {field('beginning_balance', 'Outstanding principal at start of year (Box 2)')}
-                {field('ending_balance',    'Remaining balance at end of year')}
+                {field('beginning_balance', 'Outstanding principal (Box 2)')}
+                {field(
+                  'ending_balance',
+                  paidOff ? 'Balance the new loan paid off' : moved ? 'Balance when it moved companies' : 'Remaining balance at end of year',
+                  paidOff || moved ? 'optional' : undefined,
+                )}
+                {(paidOff || moved) && (
+                  <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                    {paidOff
+                      ? 'It’s on your payoff statement. Leave it blank to work it out from the loan.'
+                      : 'It’s Box 2 on the new company’s 1098. Leave it blank and it’s filled in when you enter that one.'}
+                  </p>
+                )}
                 {field('pmi_paid',          'PMI paid (Box 5)', 'optional')}
               </div>
 
@@ -583,6 +719,24 @@ export function Form1098Dialog({
                 {field('escrow_closing_balance', 'Escrow closing balance', 'optional')}
                 {field('interest_on_escrow',     'Interest on escrow',     'optional')}
               </div>
+
+              {existingSummary && (
+                confirmingDelete ? (
+                  <div className="rounded-lg border border-[var(--negative)]/30 bg-[var(--negative-soft)] p-3 space-y-2">
+                    <p className="text-sm text-[var(--text-primary)]">
+                      Delete this 1098? The escrow and extra principal entries it created are updated to match.
+                    </p>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="destructive" onClick={handleDelete} disabled={saving}>Delete 1098</Button>
+                      <Button size="sm" variant="outline" onClick={() => setConfirmingDelete(false)} disabled={saving}>Keep it</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setConfirmingDelete(true)} className="text-xs text-[var(--negative)] hover:opacity-80">
+                    Delete this 1098
+                  </button>
+                )
+              )}
 
               {error && <p className="text-sm text-destructive">{error}</p>}
             </div>

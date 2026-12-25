@@ -78,6 +78,12 @@ iterations.
 | actual_balance   | numeric | nullable, balance on a statement, after that month's payment |
 | actual_balance_date | date | nullable, first of that month |
 
+A property can have several mortgages rows: a refinance adds one that pays
+off the one before it (closing_costs holds its closing costs, empty on the
+first loan). A change of mortgage company is not a new row.
+lib/loans.ts loanHistory() joins them; pass that history, not one row, to the
+amortization, equity, report and sale math.
+
 ### transactions
 | column          | type      | notes                          |
 |-----------------|-----------|--------------------------------|
@@ -135,6 +141,18 @@ Category enum:
 | escrow_refund          | numeric   | nullable, escrow refund    |
 | source                 | text      | always '1098'              |
 | entered_at             | timestamp |                            |
+| mortgage_id            | uuid      | nullable FK → mortgages    |
+| lender                 | text      | nullable                   |
+| period_start_month     | integer   | months the form covers     |
+| period_end_month       | integer   | 1–12, default all year     |
+
+One row per 1098, so a year can have several (refinance, or a new mortgage
+company). Year interest, principal and escrow are the sum of the forms; months
+with no form come from the schedule (yearInterest). Entries derived from 1098s
+(escrow expenses, refund, detected extra principal) are rebuilt from all of the
+year's forms after any save or delete (lib/form-1098.ts).
+A refinance payoff is never principal paid by the owner: loanCash() splits the
+owner's paydown, the amount added by refinancing and its closing costs.
 
 ### sale_scenarios
 | column                  | type    | notes                                   |

@@ -11,9 +11,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { AlertTriangle, CheckCircle2, Lock, Pencil, Trash2 } from 'lucide-react'
 import { Form1098Dialog } from '@/components/form-1098-dialog'
 import { QuickAddDialog } from '@/components/quick-add-dialog'
-import { scheduledYearFromBalance } from '@/lib/amortization'
+import { refinances } from '@/lib/amortization'
+import { summarizeYear1098s, periodLabel } from '@/lib/form-1098'
+import type { LoanHistory } from '@/lib/loans'
 import { summarizeTransactions } from '@/lib/cashflow'
-import { CATEGORY_LABELS, keyCategories, type Transaction, type Mortgage, type YearlyMortgageSummary } from '@/lib/types'
+import { CATEGORY_LABELS, keyCategories, type Transaction, type YearlyMortgageSummary } from '@/lib/types'
 import { formatUSD, formatDateShort, currentYear } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Property } from '@/lib/types'
@@ -24,8 +26,8 @@ interface Props {
   property: Property
   transactions: Transaction[]
   year: number
-  mortgage: Mortgage | null
-  mortgageSummary: YearlyMortgageSummary | null
+  mortgage: LoanHistory | null
+  mortgageSummaries: YearlyMortgageSummary[]   // one per 1098, in month order
 }
 
 const OPERATING_EXPENSE_ORDER = [
@@ -42,12 +44,13 @@ function sumByCategory(transactions: Transaction[], type: string) {
   return result
 }
 
-export function YearSummaryClient({ property, transactions, year, mortgage, mortgageSummary }: Props) {
+export function YearSummaryClient({ property, transactions, year, mortgage, mortgageSummaries }: Props) {
   const { blockIfDemo } = useViewOnly()
   const router = useRouter()
   const supabase = createClient()
 
-  const [dialog1098Open, setDialog1098Open]         = useState(false)
+  // Which 1098 is open: an existing one's id, 'new', or none
+  const [open1098, setOpen1098]                     = useState<string | null>(null)
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null)
   const [deleteTransaction, setDeleteTransaction]   = useState<Transaction | null>(null)
   const [deleting, setDeleting]                     = useState(false)
@@ -69,10 +72,11 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
   const categories = new Set<string>(transactions.map((t) => t.category))
   const missingKey  = keyCategories(!!mortgage).filter((c) => !categories.has(c))
 
-  // What the required payments alone would do this year, starting from the 1098's beginning balance
-  const scheduleTotals = mortgage && mortgageSummary
-    ? scheduledYearFromBalance(mortgage, Number(mortgageSummary.beginning_balance), year)
+  // The year's 1098s together, against what the required payments alone would do
+  const totals1098 = mortgage && mortgageSummaries.length
+    ? summarizeYear1098s(mortgage, mortgageSummaries)
     : null
+  const refinancedThisYear = !!mortgage && refinances(mortgage).some((r) => Math.floor(r.month / 12) === year)
 
   // Transaction groups for display
   const rentalIncomeTransactions = transactions
@@ -130,24 +134,44 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
       {mortgage && (
         <Card>
           <CardContent className="pt-5 pb-4">
-            {mortgageSummary ? (
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-[var(--positive)] shrink-0" />
-                  <span className="text-sm font-medium text-[var(--positive)]">1098 entered ✓</span>
-                  <span className="text-sm text-[var(--text-secondary)]">
-                    · Interest {formatUSD(mortgageSummary.interest_paid)} · Principal {formatUSD(mortgageSummary.principal_paid)}
-                  </span>
+            {mortgageSummaries.length ? (
+              <div className="space-y-3">
+                {mortgageSummaries.map((m) => (
+                  <div key={m.id} className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-[var(--positive)] shrink-0" />
+                      <span className="text-sm font-medium text-[var(--positive)]">
+                        {m.lender ? `${m.lender} 1098` : '1098 entered'} ✓
+                      </span>
+                      <span className="text-sm text-[var(--text-secondary)]">
+                        {(mortgageSummaries.length > 1 || (m.period_start_month ?? 1) > 1 || (m.period_end_month ?? 12) < 12)
+                          && `· ${periodLabel(m.period_start_month ?? 1, m.period_end_month ?? 12)} `}
+                        · Interest {formatUSD(m.interest_paid)} · Principal {formatUSD(m.principal_paid)}
+                      </span>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => setOpen1098(m.id)}>Edit</Button>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-3">
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {refinancedThisYear && mortgageSummaries.length === 1
+                      ? 'You refinanced this year, so you should have one from each lender.'
+                      : 'Got another 1098 for this year, from a refinance or a new mortgage company?'}
+                  </p>
+                  <Button size="sm" variant="outline" onClick={() => setOpen1098('new')}>Add another 1098</Button>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => setDialog1098Open(true)}>Edit</Button>
               </div>
             ) : (
               <div className="flex items-center justify-between gap-4">
                 <div className="space-y-0.5">
                   <p className="text-sm font-medium text-[var(--text-primary)]">Have your {year} 1098?</p>
-                  <p className="text-xs text-[var(--text-secondary)]">Enter it for exact numbers.</p>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {refinancedThisYear
+                      ? 'You refinanced this year, so enter one from each lender.'
+                      : 'Enter it for exact numbers.'}
+                  </p>
                 </div>
-                <Button size="sm" onClick={() => setDialog1098Open(true)}>Enter 1098</Button>
+                <Button size="sm" onClick={() => setOpen1098('new')}>Enter 1098</Button>
               </div>
             )}
           </CardContent>
@@ -155,47 +179,47 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
       )}
 
       {/* Reconciliation card */}
-      {mortgageSummary && scheduleTotals && (
+      {totals1098 && (
         <div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-6">
           <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent)] mb-4">
-            Schedule vs Actual — {year}
+            Schedule vs Actual — {year}{mortgageSummaries.length > 1 ? ` (${mortgageSummaries.length} forms)` : ''}
           </p>
           <div className="space-y-4">
             <ReconcileSection label="Interest">
-              <ReconcileRow label="Computed" value={scheduleTotals.interest} />
-              <ReconcileRow label="1098" value={mortgageSummary.interest_paid} />
+              <ReconcileRow label="Computed" value={totals1098.scheduledInterest} />
+              <ReconcileRow label="1098" value={totals1098.interest} />
               <ReconcileRow
                 label="Difference"
-                value={mortgageSummary.interest_paid - scheduleTotals.interest}
+                value={totals1098.interest - totals1098.scheduledInterest}
                 signed
-                status={Math.abs(mortgageSummary.interest_paid - scheduleTotals.interest) < 10 ? 'ok' : 'warn'}
+                status={Math.abs(totals1098.interest - totals1098.scheduledInterest) < 10 ? 'ok' : 'warn'}
               />
             </ReconcileSection>
 
             <div className="border-t border-[var(--accent-border)]" />
 
             <ReconcileSection label="Principal">
-              <ReconcileRow label="Computed" value={scheduleTotals.principal} />
-              <ReconcileRow label="1098" value={mortgageSummary.principal_paid} />
-              {mortgageSummary.principal_paid - scheduleTotals.principal > 50 && (
-                <ReconcileRow
-                  label="Extra principal"
-                  value={mortgageSummary.principal_paid - scheduleTotals.principal}
-                  signed
-                />
+              <ReconcileRow label="Computed" value={totals1098.scheduledPrincipal} />
+              <ReconcileRow label="1098" value={totals1098.principal} />
+              {totals1098.extraTotal > 50 && (
+                <ReconcileRow label="Extra principal" value={totals1098.extraTotal} signed />
               )}
             </ReconcileSection>
 
-            <div className="border-t border-[var(--accent-border)]" />
+            {totals1098.yearEnd && (
+              <>
+                <div className="border-t border-[var(--accent-border)]" />
 
-            <ReconcileSection label="Balance">
-              <ReconcileRow label="Computed" value={scheduleTotals.endingBalance} />
-              <ReconcileRow label="1098" value={mortgageSummary.ending_balance} />
-              <div className="flex items-center gap-1.5 text-xs text-[var(--positive)] pt-0.5">
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                <span>Using 1098 balance</span>
-              </div>
-            </ReconcileSection>
+                <ReconcileSection label="Balance">
+                  <ReconcileRow label="Computed" value={totals1098.yearEnd.scheduled} />
+                  <ReconcileRow label="1098" value={totals1098.yearEnd.reported} />
+                  <div className="flex items-center gap-1.5 text-xs text-[var(--positive)] pt-0.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Using 1098 balance</span>
+                  </div>
+                </ReconcileSection>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -321,15 +345,17 @@ export function YearSummaryClient({ property, transactions, year, mortgage, mort
         </CardContent>
       </Card>
 
-      {mortgage && (
+      {mortgage && open1098 && (
         <Form1098Dialog
-          open={dialog1098Open}
+          key={open1098}
+          open
           propertyId={property.id}
           year={year}
           mortgage={mortgage}
-          existingSummary={mortgageSummary}
+          forms={mortgageSummaries}
+          existingSummary={mortgageSummaries.find((m) => m.id === open1098) ?? null}
           yearTransactions={transactions}
-          onClose={() => setDialog1098Open(false)}
+          onClose={() => setOpen1098(null)}
           onSuccess={() => router.refresh()}
         />
       )}
